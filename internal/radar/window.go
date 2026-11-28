@@ -15,12 +15,17 @@ import (
 	"github.com/hyperized/uScope/pkg/text"
 )
 
-// The window overlay: three pieces of type set straight on the bare 3D
-// picture for someone watching from a distance, with no panel behind them. A clock
-// with the corridor airfield under it at the top right, a caption naming the
-// aircraft coming in or climbing out at the bottom left, and the hour's
-// arrivals and departures at the bottom right. While the caption shows, the
-// aircraft it names carries a ring, so a viewer can find it among the rest.
+// The window overlay: type set on the bare 3D picture for someone watching
+// from a distance. A clock with the corridor airfield under it at the top
+// right, a caption naming the aircraft coming in or climbing out at the
+// bottom left, and the hour's arrivals and departures at the bottom right.
+// While the caption shows, the aircraft it names carries a ring, so a viewer
+// can find it among the rest.
+//
+// Every piece keeps its text inside the same margins, and the caption and
+// the count sit on a wash padded like the approach strip's panel. With the
+// strip on as well, the clock moves into the strip's panel, which then runs
+// the width of the picture as one header band.
 //
 // It is drawn on every frame after the picture and touches nothing the
 // picture is drawn from, which is why none of it is in layerKey: the bare 3D
@@ -40,6 +45,12 @@ const (
 	// windowLineGap is the air between two lines of one piece, in glyph
 	// pixels, so it grows with the type.
 	windowLineGap = 2
+
+	// windowClockShare is the share of the picture's width the clock keeps
+	// at the right of the header band: a quarter, measured from the right
+	// margin. The line under the clock has that less windowCountGap to fit
+	// in, with or without the band, so it reads the same either way.
+	windowClockShare = 4
 
 	// windowColumnGap is the air between the two figures of the hourly count,
 	// in glyph pixels.
@@ -161,7 +172,8 @@ type caption struct {
 // --minimal-window on.
 func (s *Scene) windowShown() bool { return s.shown == ViewMinimal3D && s.overlay }
 
-// windowLayout is where the overlay's pieces go on this frame.
+// windowLayout is where the overlay's pieces go on this frame. box is the
+// scope box less the margin on every side: the lines the type keeps inside.
 type windowLayout struct {
 	box    image.Rectangle
 	scale  int
@@ -189,7 +201,17 @@ func (s *Scene) drawWindow(lay *layout, frame source.Frame, elapsed time.Duratio
 	}
 
 	win := newWindowLayout(lay)
-	s.drawWindowClock(lay, &win, frame)
+
+	// The band's wash goes down before the clock, which stands on it; the
+	// strip draws the rest of itself after the overlay.
+	var band *approachLayout
+
+	if strip, ok := s.headerBand(lay); ok {
+		s.drawApproachWash(lay, &strip)
+		band = &strip
+	}
+
+	s.drawWindowClock(lay, &win, frame, band)
 
 	if !frame.Corridors.Placed() {
 		s.caption = caption{}
@@ -200,9 +222,19 @@ func (s *Scene) drawWindow(lay *layout, frame source.Frame, elapsed time.Duratio
 	s.followCaption(frame, elapsed)
 	s.drawCaptionRing(elapsed)
 
-	room := s.measureMovements(&win, frame) - win.scale*windowCountGap
-	s.drawCaption(lay, &win, elapsed, room)
-	s.drawMovements(lay, &win, frame)
+	tally := s.movementTally(&win, frame)
+	s.drawCaption(lay, &win, elapsed, tally.left-win.scale*windowCountGap)
+	s.drawMovements(lay, &win, &tally)
+}
+
+// headerBand is the approach strip's layout when the strip is on screen
+// beside the overlay, and false when the clock stands alone.
+func (s *Scene) headerBand(lay *layout) (approachLayout, bool) {
+	if !s.approachShown() {
+		return approachLayout{}, false
+	}
+
+	return s.newApproachLayout(lay)
 }
 
 // captionView is what the 3D view drew the frame's aircraft through, kept by
@@ -243,11 +275,18 @@ func (s *Scene) drawCaptionRing(elapsed time.Duration) {
 
 // drawWindowClock sets the local time at the top right, and under it the
 // corridor airfield the caption and the count are about.
-func (s *Scene) drawWindowClock(lay *layout, win *windowLayout, frame source.Frame) {
+//
+// The time's glyphs start on the line the tops of the small capitals do,
+// rather than its cell on the margin: the large face has four more empty
+// rows over its digits than the small one has over its capitals, and those
+// read as the clock sitting low. In the header band the line under the time
+// shares the distance labels' baseline, so the band has one bottom row.
+func (s *Scene) drawWindowClock(lay *layout, win *windowLayout, frame source.Frame, band *approachLayout) {
 	clock := frame.Now.AppendFormat(s.clock[:0], clockFormat)
 	pen := s.windowPen(lay, win, s.faces.Large, 0)
 	width := pen.measureBytes(clock)
-	pen.x, pen.y = win.box.Max.X-width, win.box.Min.Y
+	pen.x = win.box.Max.X - width
+	pen.y = win.box.Min.Y + (glyphTop(s.faces.Small, capitalSample)-glyphTop(s.faces.Large, figureSample))*win.scale
 	pen.drawBytes(clock, s.pal.Ink, 1)
 
 	field := frame.Corridors.Field.ICAO
@@ -256,9 +295,78 @@ func (s *Scene) drawWindowClock(lay *layout, win *windowLayout, frame source.Fra
 	}
 
 	under := pen.y + pen.height() + win.scale*windowLineGap
+	if band != nil {
+		under = band.axisY()
+	}
+
 	small := s.windowPen(lay, win, s.faces.Small, windowTracking)
+	field = field[:fitWindowLine(&small, field, lay.dst.Bounds().Dx()/windowClockShare-win.scale*windowCountGap)]
 	small.x, small.y = win.box.Max.X-small.measure(field), under
 	small.draw(field, s.pal.Ink, 1)
+}
+
+// capitalSample and figureSample are the glyphs whose first inked row
+// stands for a face's capitals and its figures.
+const (
+	capitalSample = 'I'
+	figureSample  = '0'
+)
+
+// glyphTop is the first row of sample's glyph in face that has ink, in glyph
+// pixels, and zero for no face or a blank glyph.
+//
+//nolint:varnamelen // x, y is the pixel-addressing idiom used throughout uScope.
+func glyphTop(face *psf.Font, sample rune) int {
+	if face == nil {
+		return 0
+	}
+
+	glyph, _ := face.Glyph(sample)
+	for y := range face.Height() {
+		for x := range face.Width() {
+			if glyph.Set(x, y) {
+				return y
+			}
+		}
+	}
+
+	return 0
+}
+
+// windowLineSeparator is what is left at the end of a line under the clock
+// when the word after a separator is cut: the separator's space and dot.
+const windowLineSeparator = " ·"
+
+// fitWindowLine is how many bytes of line to keep: the longest part of it,
+// cut back a word at a time from the end, that pen sets no wider than room,
+// and none when not even the first word fits. A separator the cut leaves at the end goes with the word
+// after it, so "EHAM · wind 14 kt G25 SE" loses " SE" first and comes down to
+// "EHAM" rather than to "EHAM ·". The words go from the end because the line
+// leads with the airfield's ident, which is what names the field the rest is
+// about. It takes the private tree's byte line as well as public's ident, so
+// both feed the same rule.
+func fitWindowLine[T string | []byte](pen *windowPen, line T, room int) int {
+	for len(line) > 0 && pen.measure(string(line)) > room {
+		line = line[:lastSpace(line)]
+
+		if cut := len(line) - len(windowLineSeparator); cut >= 0 && string(line[cut:]) == windowLineSeparator {
+			line = line[:cut]
+		}
+	}
+
+	return len(line)
+}
+
+// lastSpace is the index of the last space in line, or zero when there is
+// none, which cuts a line of one word away entirely.
+func lastSpace[T string | []byte](line T) int {
+	for index := len(line) - 1; index > 0; index-- {
+		if line[index] == ' ' {
+			return index
+		}
+	}
+
+	return 0
 }
 
 // followCaption decides which aircraft the caption is on for this frame.
@@ -531,6 +639,7 @@ const (
 
 // drawCaption sets the caption at the bottom left in the longest form whose
 // second line ends at or before room, or the shortest form when none does.
+// Its wash follows the width of what it says and fades with it.
 func (s *Scene) drawCaption(lay *layout, win *windowLayout, elapsed time.Duration, room int) {
 	held := &s.caption
 	if held.icao == "" {
@@ -550,6 +659,9 @@ func (s *Scene) drawCaption(lay *layout, win *windowLayout, elapsed time.Duratio
 	if held.class == source.TrackOutbound {
 		word = captionOutText
 	}
+
+	right := max(s.captionLine(&line, alpha, form, false), heading.x+heading.measure(word))
+	s.drawWindowWash(lay, win, image.Rect(win.box.Min.X, heading.y, right, win.box.Max.Y), alpha)
 
 	heading.draw(word, s.classColour(held.class), alpha)
 	s.captionLine(&line, alpha, form, true)
@@ -621,14 +733,25 @@ func (s *Scene) nmFigure(nm float64) []byte {
 	return s.whole(nm)
 }
 
-// measureMovements is the x the hourly count starts at, measured before
-// anything is drawn so the caption can tell whether it has room.
-func (s *Scene) measureMovements(win *windowLayout, frame source.Frame) int {
+// movementWindowTally is the hour's count, counted once a frame, and the x
+// its left column starts at, measured before anything is drawn so the
+// caption can tell whether it has room.
+type movementWindowTally struct {
+	arrivals, departures int
+	left                 int
+}
+
+// movementTally counts the hour's movements and measures where the count
+// will start.
+func (s *Scene) movementTally(win *windowLayout, frame source.Frame) movementWindowTally {
 	arrivals, departures := source.Movements(frame.Ghosts, frame.Now.Add(-movementWindow))
 	right := s.movementColumn(win, departures, tookOffLabel)
 	left := s.movementColumn(win, arrivals, landedLabel)
 
-	return win.box.Max.X - right - win.scale*windowColumnGap - left
+	return movementWindowTally{
+		arrivals: arrivals, departures: departures,
+		left: win.box.Max.X - right - win.scale*windowColumnGap - left,
+	}
 }
 
 // movementColumn is how wide one column of the count is: its figure or its
@@ -644,13 +767,31 @@ func (s *Scene) movementColumn(win *windowLayout, count int, label string) int {
 // departures, each a figure over its label in its corridor colour and
 // right-aligned in its column, so the right edge stays put as the figures
 // grow a digit.
-func (s *Scene) drawMovements(lay *layout, win *windowLayout, frame source.Frame) {
-	arrivals, departures := source.Movements(frame.Ghosts, frame.Now.Add(-movementWindow))
+//
+// Its wash spans both columns from the top of the figures down to the
+// labels, padded as the caption's is, so the bottom corners match.
+func (s *Scene) drawMovements(lay *layout, win *windowLayout, tally *movementWindowTally) {
+	figure := s.windowPen(lay, win, s.faces.Large, 0)
+	words := s.windowPen(lay, win, s.faces.Small, windowTracking)
+	top := win.box.Max.Y - words.height() - win.scale*windowLineGap - figure.height()
+	s.drawWindowWash(lay, win, image.Rect(tally.left, top, win.box.Max.X, win.box.Max.Y), 1)
 
 	right := win.box.Max.X
-	right -= s.drawMovement(lay, win, right, departures, tookOffLabel, s.classColour(source.TrackOutbound))
+	right -= s.drawMovement(lay, win, right, tally.departures, tookOffLabel, s.classColour(source.TrackOutbound))
 	right -= win.scale * windowColumnGap
-	s.drawMovement(lay, win, right, arrivals, landedLabel, s.classColour(source.TrackInbound))
+	s.drawMovement(lay, win, right, tally.arrivals, landedLabel, s.classColour(source.TrackInbound))
+}
+
+// drawWindowWash lays the overlay's see-through ground under area, the box
+// its type fills, padded the way the approach strip pads its own: the
+// strip's side padding left and right, its top padding over and under.
+// alpha fades it with the text it is under.
+func (s *Scene) drawWindowWash(lay *layout, win *windowLayout, area image.Rectangle, alpha float64) {
+	wash := image.Rect(
+		area.Min.X-win.scale*approachPad, area.Min.Y-win.scale*approachTopPad,
+		area.Max.X+win.scale*approachPad, area.Max.Y+win.scale*approachTopPad,
+	)
+	lay.dst.BlendRect(wash, s.pal.Field, s.washAlpha()*alpha)
 }
 
 // drawMovement sets one column of the count ending at right and returns its

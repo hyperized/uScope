@@ -99,6 +99,12 @@ func TestApplyCarriesTheApproach(t *testing.T) {
 	}
 }
 
+// TestNewApproachLayout checks the strip's panel against the overlay's
+// margins, as numbers: alone it is 65% of the width; beside the clock its
+// wash is the header band, from the panel's padding left of the left margin
+// to the same right of the right one, and the plot ends a quarter of the
+// width inside the right margin. The height is 8/45 of the picture's
+// height whatever its shape.
 func TestNewApproachLayout(t *testing.T) {
 	t.Parallel()
 
@@ -107,16 +113,35 @@ func TestNewApproachLayout(t *testing.T) {
 		width, height int
 		window        bool
 		wantOK        bool
+
+		// left, top, right and bottom are the wash's edges, and plotRight
+		// where the plot ends; zero when not checked.
+		left, top, right, bottom, plotRight int
 	}{
-		{name: "stream", width: approachTestWidth, height: approachTestHeight, wantOK: true},
 		{
-			name: "stream under the overlay", width: approachTestWidth, height: approachTestHeight,
-			window: true, wantOK: true,
+			name: "stream alone", width: approachTestWidth, height: approachTestHeight, wantOK: true,
+			left: 58, top: 64, right: 58 + 1248, bottom: 64 + 192, plotRight: 58 + 1248 - 18,
 		},
-		{name: "1440p", width: approachBenchWidth, height: approachBenchHeight, wantOK: true},
+		{
+			name: "stream band", width: approachTestWidth, height: approachTestHeight, window: true, wantOK: true,
+			left: 58, top: 64, right: 1862, bottom: 64 + 192, plotRight: 1364,
+		},
+		{
+			name: "1440p band", width: approachBenchWidth, height: approachBenchHeight, window: true, wantOK: true,
+			left: 78, top: 86, right: 2482, bottom: 86 + 256, plotRight: 1818,
+		},
+		{
+			name: "720p band", width: 1280, height: 720, window: true, wantOK: true,
+			left: 39, top: 43, right: 1241, bottom: 43 + 128, plotRight: 909,
+		},
+		{
+			name: "4 to 3 band", width: 1600, height: 1200, window: true, wantOK: true,
+			left: 46, top: 52, right: 1554, bottom: 52 + 213, plotRight: 1136,
+		},
 		{name: "2160p", width: 3840, height: 2160, wantOK: true},
 		{name: "too small", width: 400, height: 300},
-		{name: "too short for two rows", width: 1100, height: 1080, window: true},
+		{name: "too narrow alone", width: 1000, height: 1080},
+		{name: "too narrow beside the clock", width: 900, height: 1080, window: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -133,19 +158,38 @@ func TestNewApproachLayout(t *testing.T) {
 				return
 			}
 
-			win := newWindowLayout(&lay)
-			wantLeft := testCase.width * approachLeftPercent / percent
-			wantRight := min(wantLeft+testCase.width*approachWidthPercent/percent, scene.approachRightLimit(&lay, &win))
-			wantHeight := testCase.width * approachHeightPercent / percent
+			checkApproachEdges(t, &strip, testCase.left, testCase.top, testCase.right, testCase.bottom,
+				testCase.plotRight)
 
-			if strip.panel.Min.X != wantLeft || strip.panel.Max.X != wantRight || strip.panel.Dy() != wantHeight {
-				t.Errorf("panel %v, want left %d, right %d and height %d", strip.panel, wantLeft, wantRight, wantHeight)
+			inside := strip.plot.In(strip.panel) && strip.panel.In(strip.wash)
+			if !inside || strip.plot.Dy() < approachRows*strip.pitch {
+				t.Errorf("plot %v outside the panel %v or the wash %v, or under %d rows",
+					strip.plot, strip.panel, strip.wash, approachRows)
 			}
 
-			if !strip.plot.In(strip.panel) || strip.plot.Dy() < approachRows*strip.pitch {
-				t.Errorf("plot %v outside the panel %v or under %d rows", strip.plot, strip.panel, approachRows)
+			if testCase.window == (strip.wash == strip.panel) {
+				t.Errorf("wash %v and panel %v, want them equal only with the strip alone", strip.wash, strip.panel)
 			}
 		})
+	}
+}
+
+// checkApproachEdges compares the wash and the plot's right edge with the
+// numbers a case gives, skipping the case that gives none.
+func checkApproachEdges(t *testing.T, strip *approachLayout, left, top, right, bottom, plotRight int) {
+	t.Helper()
+
+	if right == 0 {
+		return
+	}
+
+	if want := image.Rect(left, top, right, bottom); strip.wash != want {
+		t.Errorf("wash %v, want %v", strip.wash, want)
+	}
+
+	if strip.plot.Max.X != plotRight || strip.panel.Max.X != plotRight+strip.scale*approachPad {
+		t.Errorf("plot ends at %d and panel at %d, want %d and that plus the padding",
+			strip.plot.Max.X, strip.panel.Max.X, plotRight)
 	}
 }
 
@@ -158,28 +202,6 @@ func TestNewApproachLayoutWithNoFace(t *testing.T) {
 
 	if _, ok := scene.newApproachLayout(&lay); ok {
 		t.Error("a layout with no face to set the type in")
-	}
-}
-
-// TestApproachRightLimit checks the strip keeps clear of the clock: no limit
-// with the overlay off, and the clock's left edge less the overlay's gap
-// with it on.
-func TestApproachRightLimit(t *testing.T) {
-	t.Parallel()
-
-	lay := approachLay(t, approachTestWidth, approachTestHeight)
-	win := newWindowLayout(&lay)
-
-	if got := approachScene(t, windowFrame(), false).approachRightLimit(&lay, &win); got != math.MaxInt {
-		t.Errorf("limit %d with the overlay off, want none", got)
-	}
-
-	scene := approachScene(t, windowFrame(), true)
-	clock := scene.windowPen(&lay, &win, scene.faces.Large, 0)
-	want := win.box.Max.X - clock.measure("19:36") - win.scale*windowCountGap
-
-	if got := scene.approachRightLimit(&lay, &win); got != want {
-		t.Errorf("limit %d with the overlay on, want %d", got, want)
 	}
 }
 

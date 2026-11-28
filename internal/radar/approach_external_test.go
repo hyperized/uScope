@@ -69,9 +69,11 @@ func TestApproachOnlyInTheBare3DView(t *testing.T) {
 	}
 }
 
-// TestApproachStaysTopLeft checks that the strip draws along the top left,
-// with or without the window overlay, and nowhere else; and that it
-// draws its panel over a frame with no arrivals at all.
+// TestApproachStaysTopLeft checks that the strip draws inside its panel and
+// nowhere else: 65 percent of the width from the padding left of the
+// margin, or the whole header band under the window overlay, 192 rows high
+// at 1080p from the padding over the margin. It draws its panel over a
+// frame with no arrivals at all.
 func TestApproachStaysTopLeft(t *testing.T) {
 	t.Parallel()
 
@@ -82,10 +84,11 @@ func TestApproachStaysTopLeft(t *testing.T) {
 		name   string
 		frame  source.Frame
 		window bool
+		box    image.Rectangle
 	}{
-		{name: "queue", frame: approachTestFrame()},
-		{name: "queue under the overlay", frame: approachTestFrame(), window: true},
-		{name: "no arrivals", frame: empty},
+		{name: "queue", frame: approachTestFrame(), box: image.Rect(58, 64, 1306, 256)},
+		{name: "queue under the overlay", frame: approachTestFrame(), window: true, box: image.Rect(58, 64, 1862, 256)},
+		{name: "no arrivals", frame: empty, box: image.Rect(58, 64, 1306, 256)},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -97,11 +100,8 @@ func TestApproachStaysTopLeft(t *testing.T) {
 			on.Approach = true
 
 			before, after := approachPixels(t, testCase.frame, off), approachPixels(t, testCase.frame, on)
-			// The strip spans 65 percent of the width from a 3 percent inset
-			// and a tenth of the width in height.
-			corner := image.Rect(0, 0, windowWidth*68/100, windowHeight/3)
 
-			if changedOutside(t, before, after, corner) == 0 {
+			if changedOutside(t, before, after, testCase.box) == 0 {
 				t.Error("nothing drawn for the strip")
 			}
 		})

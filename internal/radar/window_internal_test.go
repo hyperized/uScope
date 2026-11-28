@@ -2,6 +2,7 @@ package radar
 
 import (
 	"image"
+	"image/color"
 	"math"
 	"testing"
 	"time"
@@ -835,5 +836,293 @@ func TestCaptionRingClipped(t *testing.T) {
 
 	if got := inkIn(whole, image.Rect(0, y-30, x, y+30), theme.Night.Accent); got == 0 {
 		t.Error("no ring inside the window")
+	}
+}
+
+// BenchmarkDrawOverlay prices everything the window overlay and the approach
+// strip draw on one frame, with twelve arrivals at 1440p.
+func BenchmarkDrawOverlay(b *testing.B) {
+	frame := windowFrame(approachQueue(approachBenchPlanes)...)
+	scene := approachScene(b, frame, true)
+	lay := approachLay(b, approachBenchWidth, approachBenchHeight)
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		scene.drawWindow(&lay, frame, 0)
+		scene.drawApproach(&lay, frame)
+	}
+}
+
+// inkRows is the first and last row in box holding a pixel of exactly col,
+// and -1 for both when there is none.
+func inkRows(canv *canvas.Canvas, box image.Rectangle, col color.RGBA) (int, int) {
+	top, bottom := -1, -1
+
+	for pixelY := box.Min.Y; pixelY < box.Max.Y; pixelY++ {
+		for pixelX := box.Min.X; pixelX < box.Max.X; pixelX++ {
+			if canv.Image().RGBAAt(pixelX, pixelY) == col {
+				bottom = pixelY
+
+				if top < 0 {
+					top = pixelY
+				}
+
+				break
+			}
+		}
+	}
+
+	return top, bottom
+}
+
+// TestHeaderLinesUp draws the overlay and the strip in each combination and
+// reads the alignments off the pixels: the tops of the time's figures and of
+// the strip's heading on one line, a scale of the small face's empty rows
+// below the margin, and in the band the line under the clock standing on the
+// distance labels' baseline.
+func TestHeaderLinesUp(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name          string
+		width, height int
+		window, strip bool
+		wantTop       int
+	}{
+		{name: "1080p band", width: 1920, height: 1080, window: true, strip: true, wantTop: 82},
+		{name: "1440p band", width: 2560, height: 1440, window: true, strip: true, wantTop: 110},
+		{name: "4 to 3 band", width: 1600, height: 1200, window: true, strip: true, wantTop: 70},
+		{name: "clock alone", width: 1920, height: 1080, window: true, wantTop: 82},
+		{name: "strip alone", width: 1920, height: 1080, strip: true, wantTop: 82},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			frame := windowFrame()
+			scene := approachScene(t, frame, testCase.window)
+			scene.approach = testCase.strip
+			lay := approachLay(t, testCase.width, testCase.height)
+
+			scene.drawWindow(&lay, frame, 0)
+			scene.drawApproach(&lay, frame)
+
+			win := newWindowLayout(&lay)
+			if testCase.strip {
+				heading := image.Rect(win.box.Min.X, 0, win.box.Min.X+testCase.width/8, testCase.height/8)
+				if top, _ := inkRows(lay.dst, heading, scene.pal.Muted); top != testCase.wantTop {
+					t.Errorf("heading's top at %d, want %d", top, testCase.wantTop)
+				}
+			}
+
+			if !testCase.window {
+				return
+			}
+
+			clock := image.Rect(win.box.Max.X-testCase.width/windowClockShare, 0, win.box.Max.X, testCase.height/8)
+			if top, _ := inkRows(lay.dst, clock, scene.pal.Ink); top != testCase.wantTop {
+				t.Errorf("time's top at %d, want %d", top, testCase.wantTop)
+			}
+
+			if testCase.strip {
+				checkBandBaseline(t, scene, &lay)
+			}
+		})
+	}
+}
+
+// checkBandBaseline compares the last inked row of the line under the clock
+// with that of the distance labels under the plot.
+func checkBandBaseline(t *testing.T, scene *Scene, lay *layout) {
+	t.Helper()
+
+	strip, _ := scene.newApproachLayout(lay)
+	labels := image.Rect(strip.plot.Min.X, strip.axisY(), strip.plot.Max.X, strip.wash.Max.Y)
+	under := image.Rect(strip.panel.Max.X, strip.axisY(), strip.wash.Max.X, strip.wash.Max.Y)
+
+	_, labelBase := inkRows(lay.dst, labels, scene.pal.Muted)
+	_, underBase := inkRows(lay.dst, under, scene.pal.Ink)
+
+	if labelBase < 0 || labelBase != underBase {
+		t.Errorf("the line under the clock ends on row %d, the distance labels on %d", underBase, labelBase)
+	}
+}
+
+// washBounds is the smallest rectangle in box holding every pixel that is
+// not the background col.
+func washBounds(canv *canvas.Canvas, box image.Rectangle, col color.RGBA) image.Rectangle {
+	found := image.Rectangle{}
+
+	for pixelY := box.Min.Y; pixelY < box.Max.Y; pixelY++ {
+		for pixelX := box.Min.X; pixelX < box.Max.X; pixelX++ {
+			if canv.Image().RGBAAt(pixelX, pixelY) != col {
+				found = found.Union(image.Rect(pixelX, pixelY, pixelX+1, pixelY+1))
+			}
+		}
+	}
+
+	return found
+}
+
+// TestBottomWashes checks the backings under the caption and the count as
+// numbers at 1080p: each is the box its type fills, padded by six glyph
+// pixels to the sides and four over and under, with the type's ink inside
+// that padding and the text itself on the margins.
+func TestBottomWashes(t *testing.T) {
+	t.Parallel()
+
+	frame := windowFrame(windowPlane("484AC1", "KLM1452", windowNearArrivalNm, windowDescentFpm))
+	frame.Ghosts = []source.Trail{{ICAO: "484AC9", Class: source.TrackInbound, LostAt: frame.Now.Add(-time.Minute)}}
+
+	scene, _ := windowScene(t, frame)
+	scene.SetPalette(theme.VectorNight)
+
+	lay := approachLay(t, approachTestWidth, approachTestHeight)
+	black := color.RGBA{A: 0xff}
+	lay.dst.Clear(black)
+	scene.drawWindow(&lay, frame, 0)
+
+	win := newWindowLayout(&lay)
+	half := approachTestWidth / 2
+	lower := image.Rect(0, approachTestHeight/2, half, approachTestHeight)
+
+	line := scene.windowPen(&lay, &win, scene.faces.BodyBold, 0)
+	line.x, line.y = win.box.Min.X, win.box.Max.Y-line.height()
+	heading := scene.windowPen(&lay, &win, scene.faces.Small, windowTracking)
+	text := image.Rect(win.box.Min.X, line.y-win.scale*windowLineGap-heading.height(),
+		scene.captionLine(&line, 1, formFull, false), win.box.Max.Y)
+
+	tally := scene.movementTally(&win, frame)
+	figure := scene.windowPen(&lay, &win, scene.faces.Large, 0)
+	count := image.Rect(tally.left, win.box.Max.Y-heading.height()-win.scale*windowLineGap-figure.height(),
+		win.box.Max.X, win.box.Max.Y)
+
+	for _, testCase := range []struct {
+		name string
+		area image.Rectangle
+		text image.Rectangle
+		ink  color.RGBA
+	}{
+		{name: "caption", area: lower, text: text, ink: scene.pal.Ink},
+		{name: "count", area: lower.Add(image.Pt(half, 0)), text: count, ink: scene.classColour(source.TrackInbound)},
+	} {
+		want := image.Rect(testCase.text.Min.X-18, testCase.text.Min.Y-12, testCase.text.Max.X+18,
+			testCase.text.Max.Y+12)
+		if got := washBounds(lay.dst, testCase.area, black); got != want {
+			t.Errorf("%s: wash %v, want %v", testCase.name, got, want)
+		}
+
+		top, bottom := inkRows(lay.dst, testCase.area, testCase.ink)
+		if top-want.Min.Y < 12 || want.Max.Y-bottom <= 12 {
+			t.Errorf("%s: ink from row %d to %d, inside the padding of %v", testCase.name, top, bottom, want)
+		}
+	}
+
+	if text.Min.X != 76 || count.Max.X != approachTestWidth-76 || text.Max.Y != approachTestHeight-76 {
+		t.Errorf("caption %v and count %v, want them on the 76 pixel margins", text, count)
+	}
+}
+
+// TestWindowWashFades checks a wash drawn at half the caption's strength is
+// half as strong.
+func TestWindowWashFades(t *testing.T) {
+	t.Parallel()
+
+	scene, _ := windowScene(t, windowFrame())
+	scene.SetPalette(theme.VectorNight)
+
+	lay := approachLay(t, approachTestWidth, approachTestHeight)
+	lay.dst.Clear(color.RGBA{A: 0xff})
+	win := newWindowLayout(&lay)
+
+	scene.drawWindowWash(&lay, &win, image.Rect(100, 100, 200, 200), 0.5)
+
+	got := lay.dst.Image().RGBAAt(150, 150)
+	want := float64(scene.pal.Field.B) * approachDarkPanel / 2
+
+	if math.Abs(float64(got.B)-want) > 2 {
+		t.Errorf("half-faded wash blue %d, want about %.0f", got.B, want)
+	}
+}
+
+// TestFitWindowLine cuts the long line under the clock back a word at a time
+// from the end, as public's ident and as the private tree's bytes, taking a
+// separator left at the end with the word after it.
+func TestFitWindowLine(t *testing.T) {
+	t.Parallel()
+
+	const (
+		ident = "EHAM"
+		wind  = ident + " · wind"
+		knots = wind + " 14 kt"
+		gust  = knots + " G25"
+		long  = gust + " SE"
+	)
+
+	scene, _ := windowScene(t, windowFrame())
+	lay := approachLay(t, approachTestWidth, approachTestHeight)
+	win := newWindowLayout(&lay)
+	pen := scene.windowPen(&lay, &win, scene.faces.Small, windowTracking)
+
+	for _, testCase := range []struct {
+		name string
+		room int
+		want string
+	}{
+		{name: "fits", room: pen.measure(long), want: long},
+		{name: "the stream's room", room: approachTestWidth/windowClockShare - win.scale*windowCountGap, want: gust},
+		{name: "one word less", room: pen.measure(knots), want: knots},
+		{name: "down to the wind", room: pen.measure(wind) + 1, want: wind},
+		{name: "separator goes too", room: pen.measure(ident + windowLineSeparator), want: ident},
+		{name: "not even the ident", room: pen.measure(ident) - 1, want: ""},
+	} {
+		if got := long[:fitWindowLine(&pen, long, testCase.room)]; got != testCase.want {
+			t.Errorf("%s: string %q, want %q", testCase.name, got, testCase.want)
+		}
+
+		line := []byte(long)
+		if got := line[:fitWindowLine(&pen, line, testCase.room)]; string(got) != testCase.want {
+			t.Errorf("%s: bytes %q, want %q", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+// fitAllocRuns is how many cuts the allocation test averages over.
+const fitAllocRuns = 100
+
+// TestFitWindowLineAllocations prices the private tree's form of the cut,
+// over a line in a buffer the scene would own, at zero.
+//
+//nolint:paralleltest // AllocsPerRun panics when called from a parallel test.
+func TestFitWindowLineAllocations(t *testing.T) {
+	scene, _ := windowScene(t, windowFrame())
+	lay := approachLay(t, approachTestWidth, approachTestHeight)
+	win := newWindowLayout(&lay)
+	pen := scene.windowPen(&lay, &win, scene.faces.Small, windowTracking)
+	line := []byte("EHAM · wind 14 kt G25 SE")
+
+	if got := testing.AllocsPerRun(fitAllocRuns, func() { fitWindowLine(&pen, line, 100) }); got != 0 {
+		t.Errorf("fitWindowLine on bytes allocated %.1f times, want 0", got)
+	}
+}
+
+func TestGlyphTop(t *testing.T) {
+	t.Parallel()
+
+	faces := layerTestFaces(t)
+
+	for _, testCase := range []struct {
+		name   string
+		got    int
+		wanted int
+	}{
+		{name: "small capital", got: glyphTop(faces.Small, capitalSample), wanted: 2},
+		{name: "large figure", got: glyphTop(faces.Large, figureSample), wanted: 6},
+		{name: "blank glyph", got: glyphTop(faces.Small, ' '), wanted: 0},
+		{name: "no face", got: glyphTop(nil, capitalSample), wanted: 0},
+	} {
+		if testCase.got != testCase.wanted {
+			t.Errorf("%s: top row %d, want %d", testCase.name, testCase.got, testCase.wanted)
+		}
 	}
 }

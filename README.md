@@ -250,9 +250,10 @@ EMERGENCY above them while an aircraft is squawking one.
 
 ![The bare 3D view with the strip board, coloured by corridor](docs/board.png)
 
-`--minimal-window on` sets three pieces of type straight on the bare 3D
-picture, for a stream with everything else switched off. The local time sits
-at the top right with the corridor airfield under it. While an arrival is
+`--minimal-window on` sets three pieces of type on the bare 3D picture, for a
+stream with everything else switched off. All of it keeps to one margin, a
+twenty-fifth of the width in from every edge. The local time sits at the top
+right with the corridor airfield under it. While an arrival is
 within 15 NM of that airfield, or a departure within 8 NM when there is no
 arrival, the bottom left names it with its altitude in feet and its distance
 in nautical miles. The caption goes to the arrival nearest the field, the
@@ -261,14 +262,22 @@ another arrival gets more than 2 NM nearer the field; then it takes the
 nearest again. An aircraft rolling slower than 50 kt within 5 NM of the field
 counts as on the ground and is never named. The caption stays on one
 aircraft for at least eight seconds and fades in and out. A thin ring marks
-that aircraft in the picture for as long as its caption shows, and an operator name too long to fit beside the
-count gives way to the callsign. The bottom right counts the arrivals and
-departures of the last hour. There is no key for it.
+that aircraft in the picture for as long as its caption shows, and an
+operator name too long to fit beside the count gives way to the callsign. The
+bottom right counts the arrivals and departures of the last hour. The caption
+and the count each sit on a see-through panel the size of their text, so map
+labels do not show through them, and the caption's panel fades with it. There
+is no key for it.
 
 `--minimal-approach on` adds a see-through side view headed INBOUND TRAFFIC
-along the top left of `minimal3d`, with or without the window overlay. It is
-65% of the picture wide and a tenth of its width tall, and stops short of the
-clock when the overlay is on. Every arrival within 15 NM of the corridor
+along the top left of `minimal3d`, with or without the window overlay. On its
+own it is 65% of the picture wide. With the overlay on, its panel runs the
+whole width as one header band: the plot ends a quarter of the width short of
+the right margin and the clock stands in that last quarter, the time level
+with the heading and the airfield on the same line as the distance labels. A
+line under the clock too long for its quarter loses words from its end until
+it fits. Either way the panel is 8/45 of the picture's height tall, 192 rows
+at 1080p. Every arrival within 15 NM of the corridor
 airfield is a dot at its distance from the field and its height, so the queue
 can be seen sliding down towards the field. A dashed line marks a three-degree
 descent for comparison. Every dot carries its callsign as transmitted, above
