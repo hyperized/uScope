@@ -20,16 +20,20 @@ import (
 // bare 3D view has no background layer for it to go stale in. Its type is
 // sized by the overlay's rule, a glyph scale per 360 rows.
 const (
-	// approachLeftPercent, approachTopPercent and approachWidthPercent place
-	// the panel as shares of the scope box, which is the picture less the
-	// bar and the board when either is on. approachHeightPercent is its
-	// height as a share of the box's width: a tenth, half the thickness of
-	// the 40 percent wide, 2 to 1 panel it replaced, which the owner found
-	// too heavy on the live stream.
-	approachLeftPercent   = 3
-	approachTopPercent    = 6
-	approachWidthPercent  = 65
-	approachHeightPercent = 10
+	// approachWidthPercent is the strip's width as a share of the scope box
+	// when it stands alone, which is the picture less the bar and the board
+	// when either is on. Its left and top edges sit the panel's own padding
+	// outside the overlay's margin, so its type starts on the same line the
+	// caption's does.
+	approachWidthPercent = 65
+
+	// approachHeightShare over approachHeightParts is the panel's height as a
+	// share of the picture's height: 192 rows of 1080, the height the strip
+	// had at 16:9 when it was a tenth of the width. Tied to the height, it
+	// keeps its proportion to the type, which is sized by the height too, on
+	// a picture that is not 16:9.
+	approachHeightShare = 8
+	approachHeightParts = 45
 
 	// approachReachNm is the distance at the plot's left edge and
 	// approachCeilingFt the height at its top. A three-degree descent is
@@ -138,8 +142,15 @@ func (s *Scene) approachShown() bool { return s.shown == ViewMinimal3D && s.appr
 
 // approachLayout is where the strip's pieces go on this frame: the panel, the
 // plot inside it, the gutter left of the plot, and the type's scale.
+//
+// panel is the strip's own part, which its callsigns keep inside, and wash
+// the see-through ground drawn under it. The two are the same rectangle
+// when the strip stands alone; under the window overlay the wash runs on to
+// the right margin as the header band, and the clock stands in the part of
+// it that is not the strip's.
 type approachLayout struct {
 	panel  image.Rectangle
+	wash   image.Rectangle
 	plot   image.Rectangle
 	scale  int
 	shadow int
@@ -148,9 +159,9 @@ type approachLayout struct {
 	gap    int
 }
 
-// newApproachLayout fits the strip into the top left of the scope box, and
-// reports false when the box is too small for its heading and a plot, or
-// there is no face to set it in.
+// newApproachLayout fits the strip into the top left of the scope box with
+// its type on the overlay's margins, and reports false when the box is too
+// small for its heading and a plot, or there is no face to set it in.
 //
 // The heading sits in the gutter left of the plot, on the row above it, with
 // the ceiling's height under it and the "+N" at the ground. That gutter is as
@@ -159,13 +170,23 @@ type approachLayout struct {
 // and height is what the panel is short of.
 func (s *Scene) newApproachLayout(lay *layout) (approachLayout, bool) {
 	win := newWindowLayout(lay)
-	box := lay.scope
-	left := box.Min.X + box.Dx()*approachLeftPercent/percent
-	top := box.Min.Y + box.Dy()*approachTopPercent/percent
-	right := min(left+box.Dx()*approachWidthPercent/percent, s.approachRightLimit(lay, &win))
+	pad := win.scale * approachPad
+	left, top := win.box.Min.X-pad, win.box.Min.Y-win.scale*approachTopPad
+	bottom := top + lay.dst.Bounds().Dy()*approachHeightShare/approachHeightParts
+	right := left + lay.scope.Dx()*approachWidthPercent/percent
+	washRight := right
+
+	// Under the overlay the plot gives up the last quarter of the width
+	// inside the margins to the clock, wherever the clock's text ends, so
+	// the strip's edge does not move with the time.
+	if s.windowShown() {
+		right = win.box.Max.X - lay.dst.Bounds().Dx()/windowClockShare + pad
+		washRight = win.box.Max.X + pad
+	}
 
 	strip := approachLayout{
-		panel:  image.Rect(left, top, right, top+box.Dx()*approachHeightPercent/percent),
+		panel:  image.Rect(left, top, right, bottom),
+		wash:   image.Rect(left, top, washRight, bottom),
 		scale:  win.scale,
 		shadow: win.shadow,
 		gap:    win.scale * approachGap,
@@ -175,7 +196,6 @@ func (s *Scene) newApproachLayout(lay *layout) (approachLayout, bool) {
 	heading := s.windowPen(lay, &win, s.faces.Small, windowTracking)
 	strip.line = pen.height()
 	strip.pitch = strip.line + win.scale*approachRowGap
-	pad := win.scale * approachPad
 	gutter := max(heading.measure(approachHeading), pen.measure(approachTopText), pen.measure(approachMoreWidest))
 
 	strip.plot = image.Rect(
@@ -191,20 +211,6 @@ func (s *Scene) newApproachLayout(lay *layout) (approachLayout, bool) {
 	wide := strip.plot.Dx() >= gutter
 
 	return strip, strip.line > 0 && tall && wide
-}
-
-// approachRightLimit is the x the strip has to end at to stay clear of the
-// window overlay's clock, with the overlay's usual gap, or no limit while
-// the overlay is off. The clock face has fixed-width digits, so measuring
-// the format itself gives the width of every time it can show.
-func (s *Scene) approachRightLimit(lay *layout, win *windowLayout) int {
-	if !s.windowShown() {
-		return math.MaxInt
-	}
-
-	clock := s.windowPen(lay, win, s.faces.Large, 0)
-
-	return win.box.Max.X - clock.measure(clockFormat) - win.scale*windowCountGap
 }
 
 // percent and tenths are the denominators of the layout's shares, and
@@ -226,28 +232,48 @@ func (s *Scene) drawApproach(lay *layout, frame source.Frame) {
 		return
 	}
 
+	// Under the window overlay the band's wash is already down: the overlay
+	// draws it before the clock, which has to sit on it.
+	if !s.windowShown() {
+		s.drawApproachWash(lay, &strip)
+	}
+
 	s.approachLabels.count = 0
 	s.drawApproachPanel(lay, &strip)
 	s.collectApproach(frame, &strip)
 	s.drawApproachDots(lay, &strip)
 }
 
-// drawApproachPanel draws everything that does not move: the wash, the line
-// along the top, the heading, the axes and their labels, the ground at the
-// field and the reference descent. Every label it sets is entered in the
-// label table, so a callsign never lands on one.
-func (s *Scene) drawApproachPanel(lay *layout, strip *approachLayout) {
-	panelAlpha := approachDarkPanel
+// drawApproachWash lays the see-through ground under the strip, or under
+// the whole header band, with the thin rule in the arrival colour along its
+// top.
+func (s *Scene) drawApproachWash(lay *layout, strip *approachLayout) {
+	wash := strip.wash
+	lay.dst.BlendRect(wash, s.pal.Field, s.washAlpha())
+	lay.dst.BlendRect(image.Rect(wash.Min.X, wash.Min.Y, wash.Max.X, wash.Min.Y+strip.shadow),
+		s.classColour(source.TrackInbound), approachRuleAlpha)
+}
+
+// washAlpha is how strongly the overlay's panels cover the picture on this
+// palette.
+func (s *Scene) washAlpha() float64 {
 	if s.light {
-		panelAlpha = approachLightPanel
+		return approachLightPanel
 	}
 
+	return approachDarkPanel
+}
+
+// axisY is the row the distance labels under the plot are set on.
+func (a *approachLayout) axisY() int { return a.plot.Max.Y + a.scale*approachAxisGap }
+
+// drawApproachPanel draws everything on the strip that does not move: the
+// heading, the axes and their labels, the ground at the field and the
+// reference descent. Every label it sets is entered in the label table, so
+// a callsign never lands on one.
+func (s *Scene) drawApproachPanel(lay *layout, strip *approachLayout) {
 	arrival := s.classColour(source.TrackInbound)
 	panel, plot := strip.panel, strip.plot
-
-	lay.dst.BlendRect(panel, s.pal.Field, panelAlpha)
-	lay.dst.BlendRect(image.Rect(panel.Min.X, panel.Min.Y, panel.Max.X, panel.Min.Y+strip.shadow), arrival,
-		approachRuleAlpha)
 
 	win := windowLayout{scale: strip.scale, shadow: strip.shadow}
 	heading := s.windowPen(lay, &win, s.faces.Small, windowTracking)
@@ -278,7 +304,7 @@ func (s *Scene) drawApproachPanel(lay *layout, strip *approachLayout) {
 func (s *Scene) drawApproachAxes(lay *layout, strip *approachLayout, win *windowLayout) {
 	plot := strip.plot
 	pen := s.windowPen(lay, win, s.faces.Small, 0)
-	pen.y = plot.Max.Y + strip.scale*approachAxisGap
+	pen.y = strip.axisY()
 
 	// The labels at 15, 10 and 5 NM, far to near; the field's own closes
 	// the row.

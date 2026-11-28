@@ -125,19 +125,26 @@ func TestWindowStaysInItsCorners(t *testing.T) {
 // the count, and the caption and its ring fading in, held and faded out, with
 // the render clock stepping a sixth of a second a frame. The second frame's
 // arrival flies for an operator whose name is too long to sit beside the
-// count, so every frame also measures the caption's shorter forms.
+// count, so every frame also measures the caption's shorter forms. The
+// third carries a line under the clock too long for its room, which is cut
+// back on every frame, under the header band.
 //
 //nolint:paralleltest // AllocsPerRun panics when called from a parallel test.
 func TestWindowDrawAllocations(t *testing.T) {
 	long := windowTestFrame()
 	long.Planes[0].Callsign = "SWR52CL"
 
-	for _, frame := range []source.Frame{windowTestFrame(), long} {
+	wind := windowTestFrame()
+	wind.Planes[0].Callsign = "KLM1453"
+	wind.Corridors.Field.ICAO = "EHAM · wind 14 kt G25 SE"
+
+	for _, frame := range []source.Frame{windowTestFrame(), long, wind} {
 		name := frame.Planes[0].Callsign
 
 		scene, canv, _ := sceneOn(t, windowWidth, windowHeight, frame)
 		scene.Apply(radar.Settings{
 			View: radar.ViewMinimal3D, RangeNm: sceneRangeNm, Colour: radar.ColourCorridor, Window: true,
+			Approach: frame.Planes[0].Callsign == "KLM1453",
 		})
 
 		var elapsed time.Duration
