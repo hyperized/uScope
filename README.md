@@ -258,8 +258,10 @@ twenty-fifth of the width in from every edge. The local time sits at the top
 right with the corridor airfield under it. The bottom left names one
 arriving aircraft with its altitude in feet and its distance in nautical
 miles. It takes the nearest arrival at least 10 NM from that airfield, or
-when there is none the farthest arrival nearer in, and stays on it until the
-aircraft is inside 6 NM, below 2,000 ft, beyond 20 NM, no longer an arrival,
+when there is none the farthest arrival nearer in. Arrivals at or under the
+approach strip's 5,000 ft go first, so an aircraft on a high downwind does not
+take the caption from the ones on final under it. The caption stays on its
+aircraft until it is inside 6 NM, below 1,500 ft, beyond 20 NM, no longer an arrival,
 or has not been heard for five seconds. A nearer aircraft never takes it
 over. So the caption moves on before the receiver loses an aircraft low on
 final, and never shows figures it no longer gets. With no arrival in that

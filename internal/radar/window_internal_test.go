@@ -32,6 +32,7 @@ const (
 	windowApproachKt = 140
 	windowTaxiKt     = 15
 	windowLowFt      = 3000
+	windowHighFt     = 7000 // above the approach strip's ceiling
 	windowWestDeg    = 270
 	windowNorthDeg   = 0
 )
@@ -147,8 +148,9 @@ func aged(plane airplane.Snapshot, age time.Duration) airplane.Snapshot {
 }
 
 // TestCaptionCandidate covers each branch of the free pick: the nearest
-// arrival at handoverNm or beyond, the farthest one nearer in, a departure,
-// and nothing, with each eligibility rule ruling a plane out on its own.
+// arrival at handoverNm or beyond, the farthest one nearer in, both first over
+// the arrivals on the approach and then over the rest, a departure, and
+// nothing, with each eligibility rule ruling a plane out on its own.
 func TestCaptionCandidate(t *testing.T) {
 	t.Parallel()
 
@@ -158,7 +160,7 @@ func TestCaptionCandidate(t *testing.T) {
 	at7 := approachPlane("484AB4", "KLM40E", 7, windowLowFt)
 	at5 := approachPlane("484AB5", "KLM1782", 5, windowLowFt)
 	farArrival := approachPlane("484AB6", "KLM89", windowFarArrivalNm, windowLowFt)
-	low := approachPlane("484AB7", "KLM90", 12, arrivalFloorFt-100)
+	low := approachPlane("484AB7", "KLM90", 12, arrivalFloorFt-1)
 	floor := approachPlane("484AB8", "KLM91", 12, arrivalFloorFt)
 	noHeight := approachPlane("484AB9", "KLM92", 12, 0)
 	departure := windowPlane("484AC4", "EZY12", windowDepartureNm, windowClimbFpm)
@@ -168,12 +170,7 @@ func TestCaptionCandidate(t *testing.T) {
 	nowhere := windowPlane("484AC7", "DLH5", windowDepartureNm, windowClimbFpm)
 	nowhere.Latitude, nowhere.Longitude = 0, 0
 
-	for _, testCase := range []struct {
-		name      string
-		planes    []airplane.Snapshot
-		wantICAO  string
-		wantClass source.TrackClass
-	}{
+	checkCandidates(t, []candidateCase{
 		{name: "nothing near", planes: []airplane.Snapshot{farArrival, farDeparture, transit, nowhere}},
 		{
 			name:     "the nearest at the hand-over distance or beyond, over nearer ones",
@@ -219,11 +216,26 @@ func TestCaptionCandidate(t *testing.T) {
 		},
 		{
 			name:     "an unknown height does not rule an arrival out",
-			planes:   []airplane.Snapshot{noHeight, at8},
+			planes:   []airplane.Snapshot{noHeight},
 			wantICAO: noHeight.ICAO, wantClass: source.TrackInbound,
 		},
 		{name: "a stale departure", planes: []airplane.Snapshot{aged(departure, captionFreshFor+time.Millisecond)}},
-	} {
+	})
+}
+
+// candidateCase is one frame for captionCandidate and the pick it should make.
+type candidateCase struct {
+	name      string
+	planes    []airplane.Snapshot
+	wantICAO  string
+	wantClass source.TrackClass
+}
+
+// checkCandidates runs each case through captionCandidate on its own scene.
+func checkCandidates(t *testing.T, cases []candidateCase) {
+	t.Helper()
+
+	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
@@ -238,6 +250,62 @@ func TestCaptionCandidate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestCaptionCandidatePrefersTheApproach covers the free pick's second
+// order: arrivals known to be at or under the approach strip's ceiling go
+// before the ones higher up or of unknown height, at any distance, and the
+// rest are sorted the same way when there is none on the approach.
+func TestCaptionCandidatePrefersTheApproach(t *testing.T) {
+	t.Parallel()
+
+	at11 := approachPlane("484AB2", "TRA6721", 11, windowLowFt)
+	at8 := approachPlane("484AB3", "KLM88", 8, windowLowFt)
+	noHeight := approachPlane("484AB9", "KLM92", 12, 0)
+	departure := windowPlane("484AC4", "EZY12", windowDepartureNm, windowClimbFpm)
+	ceiling := approachPlane("484ABA", "VLG2SM", 12, approachCeilingFt)
+	high12 := approachPlane("484ABB", "VLG2SN", 12, windowHighFt)
+	high8 := approachPlane("484ABC", "VLG2SP", 8, windowHighFt)
+	high7 := approachPlane("484ABD", "VLG2SQ", 7, windowHighFt)
+	high14 := approachPlane("484ABE", "VLG2SR", 14, windowHighFt)
+
+	checkCandidates(t, []candidateCase{
+		{
+			name:     "an arrival on the approach beats a higher one farther out",
+			planes:   []airplane.Snapshot{high12, at11},
+			wantICAO: at11.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival on the approach nearer in beats a higher one at the hand-over distance",
+			planes:   []airplane.Snapshot{high12, at8},
+			wantICAO: at8.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival of known height beats one of unknown height",
+			planes:   []airplane.Snapshot{noHeight, at8},
+			wantICAO: at8.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival at the ceiling counts as on the approach",
+			planes:   []airplane.Snapshot{high12, ceiling},
+			wantICAO: ceiling.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "with none on the approach, the nearest higher one at the hand-over distance",
+			planes:   []airplane.Snapshot{high14, high8, high12},
+			wantICAO: high12.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "with none on the approach, the farthest higher one nearer in",
+			planes:   []airplane.Snapshot{high7, high8},
+			wantICAO: high8.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "a high arrival beats a departure",
+			planes:   []airplane.Snapshot{departure, high7},
+			wantICAO: high7.ICAO, wantClass: source.TrackInbound,
+		},
+	})
 }
 
 // TestCaptionFades walks one caption through its life: up whole on the first
@@ -445,6 +513,10 @@ func TestCaptionKeepsItsArrival(t *testing.T) {
 	low.Altitude = arrivalFloorFt - 1
 	noHeight := held
 	noHeight.Altitude = 0
+	climbing := held
+	climbing.Altitude = windowHighFt
+	onFloor := held
+	onFloor.Altitude = arrivalFloorFt
 	inside := approachPlane(held.ICAO, held.Callsign, arrivalInsideNm-0.1, windowLowFt)
 	beyond := approachPlane(held.ICAO, held.Callsign, arrivalReachNm+0.1, windowLowFt)
 
@@ -460,6 +532,13 @@ func TestCaptionKeepsItsArrival(t *testing.T) {
 		},
 		{name: "a level leg across the field", planes: []airplane.Snapshot{level}, wantKept: true},
 		{name: "its height unknown", planes: []airplane.Snapshot{noHeight}, wantKept: true},
+		{name: "above the strip's ceiling", planes: []airplane.Snapshot{climbing}, wantKept: true},
+		{name: "on the floor", planes: []airplane.Snapshot{onFloor}, wantKept: true},
+		{
+			name:     "level at 2,000 ft at 9 NM, before the glide path",
+			planes:   []airplane.Snapshot{approachPlane(held.ICAO, held.Callsign, 9, 2000)},
+			wantKept: true,
+		},
 		{name: "heard just within the limit", planes: []airplane.Snapshot{aged(held, captionFreshFor)}, wantKept: true},
 		{name: "inside the inner distance", planes: []airplane.Snapshot{inside}},
 		{name: "below the floor", planes: []airplane.Snapshot{low}},
@@ -1265,4 +1344,67 @@ func writeHandoverPNG(t *testing.T, path string, canv *canvas.Canvas) {
 	if err := png.Encode(file, canv.Image()); err != nil {
 		t.Fatalf("png.Encode(%s): %v", path, err)
 	}
+}
+
+// levelPlane is handoverPlane at a fixed height, its trail flown at the same
+// height: a downwind, or the level segment before the glide path.
+func levelPlane(icao, callsign string, distanceNm, feet float64) airplane.Snapshot {
+	plane := handoverPlane(icao, callsign, distanceNm)
+	plane.Altitude = feet
+
+	for index := range plane.PositionHistory {
+		plane.PositionHistory[index].Altitude = feet
+	}
+
+	return plane
+}
+
+// TestCaptionFloorAndPickPNG writes two stills to a directory an operator
+// names: a free caption choosing the arrival at 11 NM and 3,000 ft over one
+// at 12 NM and 7,000 ft, and an arrival flying level at 2,000 ft at 9 NM
+// still holding the caption it took further out.
+//
+// It is skipped unless USCOPE_PNG_DIR is set.
+func TestCaptionFloorAndPickPNG(t *testing.T) {
+	t.Parallel()
+
+	dir := os.Getenv("USCOPE_PNG_DIR")
+	if dir == "" {
+		t.Skip("USCOPE_PNG_DIR is not set")
+	}
+
+	high := levelPlane("484AE5", "VLG2SM", 12, windowHighFt)
+	lower := levelPlane("484AE6", "KLM56H", 11, windowLowFt)
+	scene, src := windowScene(t, windowFrame(high, lower))
+	scene.Apply(Settings{
+		View: ViewMinimal3D, Window: true, Approach: true, Colour: ColourCorridor, RangeNm: waterProbeRangeNm,
+	})
+	scene.SetPalette(theme.VectorNight)
+
+	canv, err := canvas.New(1920, 1080)
+	if err != nil {
+		t.Fatalf("canvas.New: %v", err)
+	}
+
+	scene.Draw(canv, 0)
+
+	if scene.caption.icao != lower.ICAO {
+		t.Fatalf("caption on %q, want the lower arrival %q", scene.caption.icao, lower.ICAO)
+	}
+
+	writeHandoverPNG(t, filepath.Join(dir, "pick-lower.png"), canv)
+
+	level := levelPlane(lower.ICAO, lower.Callsign, 9, 2000)
+	level.VertRate = 0
+	src.frame = windowFrame(levelPlane(high.ICAO, high.Callsign, 10, windowHighFt), level)
+
+	for elapsed := time.Second; elapsed <= 3*time.Second; elapsed += time.Second / 2 {
+		scene.Draw(canv, elapsed)
+	}
+
+	if scene.caption.icao != lower.ICAO || scene.caption.leaving {
+		t.Fatalf("caption on %q leaving %v, want it held on %q", scene.caption.icao, scene.caption.leaving, lower.ICAO)
+	}
+
+	writeHandoverPNG(t, filepath.Join(dir, "level-2000-held.png"), canv)
 }
