@@ -36,6 +36,7 @@ import (
 	"github.com/hyperized/uScope/internal/radar"
 	"github.com/hyperized/uScope/internal/source"
 	"github.com/hyperized/uScope/pkg/fbdev"
+	"github.com/hyperized/uScope/pkg/runways"
 	"github.com/hyperized/uScope/pkg/shore"
 )
 
@@ -105,6 +106,11 @@ var watchBattery = pollBattery
 //nolint:gochecknoglobals // test seam; production always holds shore.Load.
 var loadShore = shore.Load
 
+// loadRunways is a seam for the reason loadShore is one.
+//
+//nolint:gochecknoglobals // test seam; production always holds runways.Load.
+var loadRunways = runways.Load
+
 func main() {
 	osExit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -170,6 +176,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitFailure
 	}
 
+	strips, err := loadRunways()
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "%s: reading the embedded runway data: %v\n", appName, err)
+
+		return exitFailure
+	}
+
 	settings := app.Config{
 		FBPath:      cfg.fbPath,
 		Rotation:    cfg.rotation,
@@ -191,7 +204,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// screen and an unparseable stream in a pipe.
 	err = app.Run(ctx, settings, stdout,
 		app.WithStderr(stderr), app.WithSource(src), withBattery,
-		app.WithShore(coast))
+		app.WithShore(coast), app.WithRunways(strips))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, explain(err, cfg))
 
@@ -219,6 +232,7 @@ func radarSettings(cfg config) radar.Settings {
 		Stars:           cfg.stars,
 		Corridors:       cfg.corridors,
 		Airways:         cfg.airways,
+		Runways:         cfg.runways,
 		RangeNm:         cfg.rangeNm,
 		Recentre:        cfg.recentre,
 		View:            cfg.view,

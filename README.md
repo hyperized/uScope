@@ -133,6 +133,8 @@ frame.
 Range rings measured from the receiver, cardinal letters, the nearest
 airfields by ICAO code, and the coastline over a faintly tinted sea and land.
 The range fits itself to the traffic unless you pin it with `+` and `-`.
+`--runways on` adds the runways of the larger airports, to scale and pointing
+the way they really do, so an arrival can be seen lining up with one.
 
 Each aircraft is a silhouette turned to its heading with the trail it flew in
 on, and carries its lights: red on the left wingtip, green on the right, white
@@ -486,6 +488,7 @@ between the arrows and the brackets.
 | `--look` | `glass` | `glass`, `phosphor`, `mono` or `vector` |
 | `--airports` | `on` | airfield markers in the scope and 3D views |
 | `--shore` | `on` | coastline, sea and land in the scope and 3D views |
+| `--runways` | `off` | the runways of large and medium airports, drawn to scale in every view |
 | `--minimal-airports` | `on` | airfield markers in `minimal` and `minimal3d` |
 | `--minimal-shore` | `off` | coastline, sea and land in `minimal` and `minimal3d` |
 | `--minimal-bar` | `off` | the bar with the clocks and the sun across the top of `minimal` and `minimal3d` |
@@ -537,9 +540,10 @@ cross-compiles from any machine with Go on it. `make test` never opens a
 device; the tests that need a real framebuffer or a real tty run on the
 uConsole through `make test-device`.
 
-`make shore-data` rebuilds the embedded coastlines from Natural Earth. It is
-the one target that needs the network, and it only needs running when Natural
-Earth publishes a new release.
+`make shore-data` rebuilds the embedded coastlines from Natural Earth, and
+`make runway-data` the embedded runways from OurAirports. They are the two
+targets that need the network, and they only need running when the source
+data changes.
 
 ## Licence
 

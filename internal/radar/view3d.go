@@ -367,6 +367,7 @@ func (s *Scene) drawGround3(lay *layout, view scene3, receiver source.Receiver) 
 		s.drawSurface3(lay.dst, view)
 	}
 
+	s.drawRunways3(lay.dst, view, lay.unit())
 	s.drawGroundMarks3(lay, view, receiver)
 
 	if view.plottable && s.airportsDrawn() {

@@ -323,6 +323,33 @@ func horizonRow(box image.Rectangle, elevation float64) int {
 //
 //nolint:varnamelen // x, y is the pixel-addressing idiom used throughout uScope.
 func (c camera3) at(world point3) (int, int, bool) {
+	offX, offY, seen := c.lensOffset(world)
+	if !seen {
+		return 0, 0, false
+	}
+
+	return c.centerX + int(math.Round(offX)), c.centerY - int(math.Round(offY)), true
+}
+
+// atF is at without the rounding, for a stroke drawn anti-aliased between its
+// ends. A runway can be twenty pixels long on screen, and rounding both ends
+// to whole pixels turns it by up to a few degrees, which is the difference
+// between an arrival lining up with it and one that looks off the centreline.
+//
+//nolint:varnamelen // x, y is the pixel-addressing idiom used throughout uScope.
+func (c camera3) atF(world point3) (float64, float64, bool) {
+	offX, offY, seen := c.lensOffset(world)
+	if !seen {
+		return 0, 0, false
+	}
+
+	return float64(c.centerX) + offX, float64(c.centerY) - offY, true
+}
+
+// lensOffset is where a point lands relative to the middle of the box, with
+// at's three culls applied. at and atF round it differently and share the
+// rest, so the two cannot disagree about what the camera sees.
+func (c camera3) lensOffset(world point3) (float64, float64, bool) {
 	rel := world.minus(c.eye)
 
 	depth := rel.dot(c.forward)
@@ -337,7 +364,7 @@ func (c camera3) at(world point3) (int, int, bool) {
 		return 0, 0, false
 	}
 
-	return c.centerX + int(math.Round(offX)), c.centerY - int(math.Round(offY)), true
+	return offX, offY, true
 }
 
 // depth is how far in front of the lens a point in the world sits, in nautical

@@ -28,6 +28,7 @@ import (
 	"github.com/hyperized/uScope/pkg/fonts"
 	"github.com/hyperized/uScope/pkg/psf"
 	"github.com/hyperized/uScope/pkg/rotate"
+	"github.com/hyperized/uScope/pkg/runways"
 	"github.com/hyperized/uScope/pkg/shore"
 )
 
@@ -263,6 +264,7 @@ const (
 	fieldScopeRange    = "scopeRange"
 	fieldBattery       = "battery"
 	fieldShoreSet      = "shoreSet"
+	fieldRunwaySet     = "runwaySet"
 )
 
 // overrideRangeNm is a display range no default Scope starts at, so a test can
@@ -394,6 +396,7 @@ func assertOptionReplacesOnly(t *testing.T, run *runner, target string) {
 		{fieldScopeRange, run.scopeRange.GetCurrent() != overrideRangeNm},
 		{fieldBattery, run.battery == nil},
 		{fieldShoreSet, run.shoreSet == nil},
+		{fieldRunwaySet, run.runwaySet == nil},
 	} {
 		wantDefault := field.name != target
 		if field.isDefault != wantDefault {
@@ -432,6 +435,7 @@ func TestOptionsReplaceOnlyNamedField(t *testing.T) {
 		},
 		{name: "WithBattery", option: WithBattery(fakeBatteryReader{}), target: fieldBattery},
 		{name: "WithShore", option: WithShore(&shore.Set{}), target: fieldShoreSet},
+		{name: "WithRunways", option: WithRunways(&runways.Set{}), target: fieldRunwaySet},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()

@@ -89,6 +89,10 @@ type layerKey struct {
 	// are what let the picture fade with nobody touching a key.
 	exposure  bool
 	corridors exposureKey
+
+	// runways is whether the runways are on the layer. The set behind them
+	// never changes after New, so the switch is all the key needs.
+	runways bool
 }
 
 // paintBackground puts the background layer under the frame, redrawing it
@@ -122,7 +126,7 @@ func (s *Scene) paintBackground(dst *canvas.Canvas, frame source.Frame) {
 // rather than over a cached background.
 //
 // Three of the four do, for two different reasons. Minimal with both its
-// overlays and the corridor exposure off has nothing behind the aircraft but
+// overlays, the runways and the corridor exposure off has nothing behind the aircraft but
 // the field, so holding a second canvas the size of the first to keep one
 // colour in would be waste; turn any of them on and it wants the layer like
 // any other view, because a few thousand shore segments are not something to
@@ -135,7 +139,7 @@ func (s *Scene) layerless() bool {
 		return true
 	}
 
-	return s.minimal() && !s.shoreDrawn() && !s.airportsDrawn() && !s.exposureDrawn()
+	return s.minimal() && !s.shoreDrawn() && !s.airportsDrawn() && !s.exposureDrawn() && !s.runwaysDrawn()
 }
 
 // layerKeyFor reads the current state of everything the layer depends on.
@@ -163,6 +167,8 @@ func (s *Scene) layerKeyFor(dst *canvas.Canvas, frame source.Frame) layerKey {
 
 		exposure:  s.exposureDrawn(),
 		corridors: s.exposureKey(),
+
+		runways: s.runwaysDrawn(),
 	}
 }
 

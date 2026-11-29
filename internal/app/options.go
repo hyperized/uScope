@@ -12,6 +12,7 @@ import (
 	"github.com/hyperized/uScope/internal/term"
 	"github.com/hyperized/uScope/pkg/backend"
 	"github.com/hyperized/uScope/pkg/rotate"
+	"github.com/hyperized/uScope/pkg/runways"
 	"github.com/hyperized/uScope/pkg/shore"
 )
 
@@ -54,6 +55,10 @@ type runner struct {
 	// shore, which is what a caller that only wants the pattern scene gets;
 	// main decodes the embedded data once at startup and fills it in.
 	shoreSet *shore.Set
+
+	// runwaySet is the runways the radar draws when they are switched on. Nil
+	// draws none, for the reason a nil shoreSet draws no coast.
+	runwaySet *runways.Set
 
 	// biasTee runs the b key's flip off the draw goroutine. It is built after
 	// the options have been applied, because it holds the source and the
@@ -206,6 +211,12 @@ func WithBattery(reader radar.BatteryReader) Option {
 // empty scope ten frames into a run on a device with no other diagnostics.
 func WithShore(set *shore.Set) Option {
 	return func(r *runner) { r.shoreSet = set }
+}
+
+// WithRunways supplies the runway data the radar scene draws, loaded once at
+// startup by main for the reason WithShore gives.
+func WithRunways(set *runways.Set) Option {
+	return func(r *runner) { r.runwaySet = set }
 }
 
 // WithScopeRange replaces the display-range control, which is what a test

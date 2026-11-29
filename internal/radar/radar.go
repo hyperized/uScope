@@ -71,6 +71,7 @@ import (
 	"github.com/hyperized/uScope/internal/theme"
 	"github.com/hyperized/uScope/pkg/canvas"
 	"github.com/hyperized/uScope/pkg/psf"
+	"github.com/hyperized/uScope/pkg/runways"
 	"github.com/hyperized/uScope/pkg/shore"
 	"github.com/hyperized/uScope/pkg/sprite"
 )
@@ -258,6 +259,15 @@ type Scene struct {
 	landPoints []image.Point
 	landSpans  []landSpan
 	landRings  [][]image.Point
+
+	// runways is whether the runways are drawn, and runwaySet the data behind
+	// it. One switch covers every view, because a runway is part of the map
+	// in all four and the stream that asks for it has nobody to press a key.
+	// runwayScratch is what Set.Within copies into, reused so the tilted
+	// views can ask on every frame without allocating.
+	runways       bool
+	runwaySet     *runways.Set
+	runwayScratch []runways.Runway
 
 	// land3 is the land the tilted ground fills from and coast3 the
 	// coastlines drawn over it, each kept between frames with a box on the
@@ -632,6 +642,13 @@ func WithBiasTee(toggler Toggler) Option {
 // the scope is unaffected.
 func WithShore(set *shore.Set) Option {
 	return func(s *Scene) { s.shoreSet = set }
+}
+
+// WithRunways supplies the runways the scope draws when Settings.Runways is
+// on. Without it, or with a nil set, none are drawn, for the reason WithShore
+// gives for the coast.
+func WithRunways(set *runways.Set) Option {
+	return func(s *Scene) { s.runwaySet = set }
 }
 
 // WithSprite replaces the aircraft silhouette. A nil bitmap leaves the

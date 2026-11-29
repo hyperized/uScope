@@ -21,6 +21,7 @@ import (
 	"github.com/hyperized/uScope/pkg/canvas"
 	"github.com/hyperized/uScope/pkg/fonts"
 	"github.com/hyperized/uScope/pkg/psf"
+	"github.com/hyperized/uScope/pkg/runways"
 	"github.com/hyperized/uScope/pkg/shore"
 	"github.com/hyperized/uScope/pkg/text"
 )
@@ -3107,15 +3108,25 @@ func BenchmarkBackground(b *testing.B) {
 		b.Fatalf("shore.Load: %v", err)
 	}
 
+	strips, err := runways.Load()
+	if err != nil {
+		b.Fatalf("runways.Load: %v", err)
+	}
+
 	for _, testCase := range []struct {
 		name    string
 		rangeNm float64
 		tilted  bool
+		runways bool
 	}{
 		{name: "40nm", rangeNm: 40},
+		{name: "80nm", rangeNm: 80},
+		{name: "80nm-runways", rangeNm: 80, runways: true},
 		{name: "200nm", rangeNm: 200},
 		{name: "400nm", rangeNm: 400},
 		{name: "3d-40nm", rangeNm: 40, tilted: true},
+		{name: "3d-80nm", rangeNm: 80, tilted: true},
+		{name: "3d-80nm-runways", rangeNm: 80, tilted: true, runways: true},
 		{name: "3d-200nm", rangeNm: 200, tilted: true},
 	} {
 		b.Run(testCase.name, func(b *testing.B) {
@@ -3126,7 +3137,8 @@ func BenchmarkBackground(b *testing.B) {
 
 			frame := layerFrame(layerBaseLat)
 			scene := New(layerTestFaces(b), &stubSource{frame: frame},
-				scope.New(scope.WithCurrent(testCase.rangeNm)), WithShore(set))
+				scope.New(scope.WithCurrent(testCase.rangeNm)), WithShore(set), WithRunways(strips))
+			scene.runways = testCase.runways
 
 			if testCase.tilted {
 				benchmarkGround3(b, scene, canv, frame)

@@ -393,6 +393,7 @@ func (s *Scene) drawField(lay *layout, frame source.Frame) {
 
 	if view.plottable {
 		s.drawGround(lay, view)
+		s.drawRunways(lay, view)
 	}
 
 	s.drawRings(lay, view.geom, view.scopeNm)
@@ -422,6 +423,7 @@ func (s *Scene) drawMinimalField(lay *layout, view scopeFrame) {
 	s.rangeLabelCount = 0
 
 	s.drawGround(lay, view)
+	s.drawRunways(lay, view)
 
 	if s.minimalAirports {
 		s.drawAirports(lay, view.proj, airports.All())
