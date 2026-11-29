@@ -76,21 +76,30 @@ const (
 
 	// arrivalReachNm and departureReachNm are how close to the field an
 	// aircraft has to be for the caption to name it. An arrival is worth
-	// watching from further out, since it is coming towards the field.
-	arrivalReachNm   = 15.0
+	// watching from further out, since it is coming towards the field. The
+	// approach strip keeps its own reach, approachReachNm.
+	arrivalReachNm   = 20.0
 	departureReachNm = 8.0
 
-	// captionHold is the shortest time the caption stays on one aircraft, so
-	// it is on screen long enough to read before it moves to another.
-	captionHold = 8 * time.Second
+	// arrivalInsideNm and arrivalFloorFt are where the caption lets an
+	// arrival go: nearer than six miles, or lower than 2,000 ft, which on a
+	// three-degree path comes at about the same place. The receiver loses
+	// arrivals four to five miles out, and a caption kept on one past that
+	// sat on its last figures until the track expired. Letting go first hands
+	// the caption to the next one while that one is still heard.
+	arrivalInsideNm = 6.0
+	arrivalFloorFt  = 2000.0
 
-	// captionOvertakeNm is how much nearer the field another arrival has to
-	// be before the caption leaves the one it holds for it. Less than the
-	// two and a half to three miles a tower keeps between two aircraft in
-	// line on final, so the one ahead in the queue always wins; more than
-	// the stagger between two aircraft on parallel finals, so the caption
-	// does not hop between them as their distances cross.
-	captionOvertakeNm = 2.0
+	// handoverNm is how far out a free caption looks first. It takes the
+	// nearest arrival at or beyond it, so the one it names has a few minutes
+	// of approach left to watch, and only when there is none the farthest
+	// arrival nearer in.
+	handoverNm = 10.0
+
+	// captionFreshFor is the oldest an aircraft's last report may be for the
+	// caption to name it or keep it. The scene has no clock of its own for
+	// this: it is the frame's Now less the snapshot's LastUpdate.
+	captionFreshFor = 5 * time.Second
 
 	// landedReachNm and landedSpeedKt mark an aircraft on the ground at the
 	// field: within reach of its reference point and slower over the ground
@@ -371,19 +380,20 @@ func lastSpace[T string | []byte](line T) int {
 
 // followCaption decides which aircraft the caption is on for this frame.
 //
-// The caption is meant to name the next aircraft to land. Free, it takes the
-// nearest arrival within arrivalReachNm, then the nearest departure within
-// departureReachNm. Once on an aircraft it keeps it for at least
-// captionHold. After that a held arrival goes when it has landed, has left
-// reach or the picture, has turned into a departure, or when another arrival
-// is captionOvertakeNm nearer the field, because that one will land first.
-// It does not go when it reads as passing through for a while: an arrival
-// flying level on a downwind or a base leg points away from or across the
-// field and would otherwise drop out and come back. A held departure goes
-// when it stops qualifying or an arrival turns up. The caption always fades
-// out before it changes aircraft, so two names never cross on screen, and
-// then takes the nearest again. An aircraft that leaves the frame takes the
-// caption with it at once, still fading.
+// The caption names an arrival with some of its approach still to fly. Free,
+// it takes the eligible arrival nearest the field at handoverNm or beyond,
+// else the eligible arrival farthest out, else the nearest live departure
+// within departureReachNm. Eligible means within arrivalReachNm, outside
+// arrivalInsideNm, not known to be under arrivalFloorFt, and heard within
+// captionFreshFor. A held arrival keeps the caption until it stops being
+// eligible, however near another one comes, so the caption moves once per
+// aircraft and never hops between two. It does not go when it reads as
+// passing through for a while: an arrival flying level on a downwind or a
+// base leg points away from or across the field and would otherwise drop out
+// and come back. A held departure goes when it stops qualifying or an
+// arrival turns up. The caption always fades out before it changes aircraft,
+// so two names never cross on screen. An aircraft that leaves the frame
+// takes the caption with it at once, still fading.
 func (s *Scene) followCaption(frame source.Frame, elapsed time.Duration) {
 	held := &s.caption
 	field := frame.Corridors
@@ -397,7 +407,7 @@ func (s *Scene) followCaption(frame source.Frame, elapsed time.Duration) {
 	best := s.captionCandidate(frame)
 
 	if held.icao != "" {
-		s.keepCaption(frame, field, elapsed, best)
+		s.keepCaption(frame, elapsed, best)
 	}
 
 	if held.icao == "" && best.found {
@@ -418,15 +428,15 @@ func (s *Scene) followCaption(frame source.Frame, elapsed time.Duration) {
 // keepCaption refreshes the held aircraft's figures and starts the fade out
 // when it is time to let go. A caption whose fade out has finished is
 // cleared, which leaves room for the next one on the same frame.
-func (s *Scene) keepCaption(frame source.Frame, field source.Corridors, elapsed time.Duration, best captionPick) {
+func (s *Scene) keepCaption(frame source.Frame, elapsed time.Duration, best captionPick) {
 	held := &s.caption
 	plane := findByICAO(frame.Planes, held.icao)
 
 	if plane != nil {
-		held.describe(*plane, field.Field)
+		held.describe(*plane, frame.Corridors.Field)
 	}
 
-	if !held.leaving && s.captionDone(plane, field, elapsed, best) {
+	if !held.leaving && s.captionDone(plane, frame, best) {
 		held.leaveAt = elapsed - time.Duration((1-held.alpha(elapsed))*float64(captionFade))
 		held.leaving = true
 	}
@@ -438,38 +448,28 @@ func (s *Scene) keepCaption(frame source.Frame, field source.Corridors, elapsed 
 
 // captionDone reports whether the held aircraft, nil when it has left the
 // frame, should give up the caption.
-func (s *Scene) captionDone(
-	plane *airplane.Snapshot, field source.Corridors, elapsed time.Duration, best captionPick,
-) bool {
-	held := &s.caption
-
+func (s *Scene) captionDone(plane *airplane.Snapshot, frame source.Frame, best captionPick) bool {
 	if plane == nil {
 		return true
 	}
 
-	if elapsed-held.shownAt < captionHold {
-		return false
+	if s.caption.class == source.TrackInbound {
+		return s.arrivalDone(*plane, frame)
 	}
 
-	if held.class == source.TrackInbound {
-		return s.arrivalDone(*plane, field, best)
-	}
+	class, _, near := s.captionClass(*plane, frame)
 
-	class, _, near := s.captionClass(*plane, field)
-
-	return !near || class != held.class || (best.found && best.class == source.TrackInbound)
+	return !near || class != s.caption.class || (best.found && best.class == source.TrackInbound)
 }
 
-// arrivalDone reports whether a held arrival should give up the caption:
-// it has landed, left reach or the picture, turned into a departure, or
-// another arrival is clearly ahead of it.
-func (s *Scene) arrivalDone(plane airplane.Snapshot, field source.Corridors, best captionPick) bool {
-	class, distanceNm, shown := s.fromField(plane, field)
-	if !shown || distanceNm > arrivalReachNm || class == source.TrackOutbound || landed(plane, distanceNm) {
-		return true
-	}
+// arrivalDone reports whether a held arrival should give up the caption: it
+// has stopped being eligible, or has left the picture or turned into a
+// departure. Reading as transit does not count, for the downwind leg's sake.
+func (s *Scene) arrivalDone(plane airplane.Snapshot, frame source.Frame) bool {
+	class, distanceNm, shown := s.fromField(plane, frame.Corridors)
 
-	return best.found && best.class == source.TrackInbound && best.nm < distanceNm-captionOvertakeNm
+	return !shown || class == source.TrackOutbound || !captionLive(plane, frame.Now) ||
+		!s.arrivalInReach(plane, distanceNm)
 }
 
 // captionPick is the aircraft the caption would pick if it were free, its
@@ -482,50 +482,65 @@ type captionPick struct {
 	found bool
 }
 
+// nearer takes plane when it is nearer the field than the pick so far.
+func (p *captionPick) nearer(plane airplane.Snapshot, distanceNm float64) {
+	if !p.found || distanceNm < p.nm {
+		p.plane, p.nm, p.found = plane, distanceNm, true
+	}
+}
+
+// farther takes plane when it is farther from the field than the pick so far.
+func (p *captionPick) farther(plane airplane.Snapshot, distanceNm float64) {
+	if !p.found || distanceNm > p.nm {
+		p.plane, p.nm, p.found = plane, distanceNm, true
+	}
+}
+
 // captionCandidate is the aircraft the caption would pick if it were free:
-// the nearest arrival in reach, or failing that the nearest departure.
+// the nearest eligible arrival at handoverNm or beyond, else the farthest
+// eligible arrival, else the nearest departure in reach.
 func (s *Scene) captionCandidate(frame source.Frame) captionPick {
-	arrival := captionPick{class: source.TrackInbound, nm: math.Inf(1)}
-	departure := captionPick{class: source.TrackOutbound, nm: math.Inf(1)}
+	ahead := captionPick{class: source.TrackInbound}
+	inside := captionPick{class: source.TrackInbound}
+	departure := captionPick{class: source.TrackOutbound}
 
 	for _, plane := range frame.Planes {
-		class, distanceNm, near := s.captionClass(plane, frame.Corridors)
+		class, distanceNm, near := s.captionClass(plane, frame)
 		if !near {
 			continue
 		}
 
 		switch {
-		case class == source.TrackInbound && distanceNm < arrival.nm:
-			arrival.plane, arrival.found, arrival.nm = plane, true, distanceNm
-		case class == source.TrackOutbound && distanceNm < departure.nm:
-			departure.plane, departure.found, departure.nm = plane, true, distanceNm
+		case class == source.TrackOutbound:
+			departure.nearer(plane, distanceNm)
+		case distanceNm >= handoverNm:
+			ahead.nearer(plane, distanceNm)
 		default:
+			inside.farther(plane, distanceNm)
 		}
 	}
 
-	if arrival.found {
-		return arrival
-	}
-
-	if departure.found {
-		return departure
+	for _, pick := range [...]captionPick{ahead, inside, departure} {
+		if pick.found {
+			return pick
+		}
 	}
 
 	return captionPick{}
 }
 
 // captionClass is an aircraft's track class, its distance from the field,
-// and whether it is close enough to the field, and shown on the picture, for
-// the caption to name it.
-func (s *Scene) captionClass(plane airplane.Snapshot, field source.Corridors) (source.TrackClass, float64, bool) {
-	class, distanceNm, shown := s.fromField(plane, field)
-	if !shown {
+// and whether the caption may name it: shown on the picture, heard within
+// captionFreshFor, and an eligible arrival or a departure in reach.
+func (s *Scene) captionClass(plane airplane.Snapshot, frame source.Frame) (source.TrackClass, float64, bool) {
+	class, distanceNm, shown := s.fromField(plane, frame.Corridors)
+	if !shown || !captionLive(plane, frame.Now) {
 		return source.TrackTransit, distanceNm, false
 	}
 
 	switch class {
 	case source.TrackInbound:
-		return class, distanceNm, distanceNm <= arrivalReachNm
+		return class, distanceNm, s.arrivalInReach(plane, distanceNm)
 	case source.TrackOutbound:
 		return class, distanceNm, distanceNm <= departureReachNm
 	case source.TrackTransit:
@@ -533,6 +548,27 @@ func (s *Scene) captionClass(plane airplane.Snapshot, field source.Corridors) (s
 	default:
 		return class, distanceNm, false
 	}
+}
+
+// arrivalInReach reports whether an arrival distanceNm out is where the
+// caption names one: inside arrivalReachNm, outside arrivalInsideNm, and not
+// known to be under arrivalFloorFt. An unknown height does not rule it out,
+// since on the private tree that is what a missing pressure reading gives.
+func (s *Scene) arrivalInReach(plane airplane.Snapshot, distanceNm float64) bool {
+	if distanceNm <= arrivalInsideNm || distanceNm > arrivalReachNm {
+		return false
+	}
+
+	feet, known := s.captionHeight(plane.Altitude)
+
+	return !known || feet >= arrivalFloorFt
+}
+
+// captionLive reports whether the aircraft was heard within captionFreshFor
+// of the frame. A report a little ahead of the frame's clock counts as live,
+// as seenBucket rounds it to now.
+func captionLive(plane airplane.Snapshot, now time.Time) bool {
+	return now.Sub(plane.LastUpdate) <= captionFreshFor
 }
 
 // fromField is an aircraft's track class and its distance from the corridor

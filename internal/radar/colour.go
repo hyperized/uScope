@@ -283,7 +283,7 @@ type Settings struct {
 
 	// Window is whether the bare 3D view carries the window overlay: the
 	// local time and the corridor airfield at the top right, a caption naming
-	// the nearest arrival or departure at the bottom left, and the last
+	// an arriving or departing aircraft at the bottom left, and the last
 	// hour's arrivals and departures at the bottom right. A plain bool for the
 	// reason MinimalBar is one: off is the default, and a bare view opens
 	// bare. The other views never read it.

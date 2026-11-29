@@ -326,8 +326,8 @@ func TestApproachDotFor(t *testing.T) {
 func TestApproachFocus(t *testing.T) {
 	t.Parallel()
 
-	near := approachPlane("484AD1", "KLM1", 3, 1000)
-	farther := approachPlane("484AD2", "KLM2", 8, 2500)
+	near := approachPlane("484AD1", "KLM1", 7, 2300)
+	farther := approachPlane("484AD2", "KLM2", 12, 3800)
 	departure := windowPlane("484AD3", "EZY3", windowDepartureNm, windowClimbFpm)
 
 	for _, testCase := range []struct {
@@ -336,11 +336,14 @@ func TestApproachFocus(t *testing.T) {
 		planes []airplane.Snapshot
 		want   string
 	}{
-		{name: "overlay off, nearest arrival", planes: []airplane.Snapshot{farther, near}, want: "484AD1"},
+		{
+			name:   "overlay off, the arrival the caption would take",
+			planes: []airplane.Snapshot{near, farther}, want: "484AD2",
+		},
 		{name: "overlay off, only a departure", planes: []airplane.Snapshot{departure}},
 		{
 			name: "overlay on, caption on an arrival", window: true,
-			planes: []airplane.Snapshot{farther, near}, want: "484AD1",
+			planes: []airplane.Snapshot{near, farther}, want: "484AD2",
 		},
 		{name: "overlay on, caption on a departure", window: true, planes: []airplane.Snapshot{departure}},
 	} {

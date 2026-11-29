@@ -253,15 +253,16 @@ EMERGENCY above them while an aircraft is squawking one.
 `--minimal-window on` sets three pieces of type on the bare 3D picture, for a
 stream with everything else switched off. All of it keeps to one margin, a
 twenty-fifth of the width in from every edge. The local time sits at the top
-right with the corridor airfield under it. While an arrival is
-within 15 NM of that airfield, or a departure within 8 NM when there is no
-arrival, the bottom left names it with its altitude in feet and its distance
-in nautical miles. The caption goes to the arrival nearest the field, the
-next to land, and stays on it until it has landed or left the 15 NM, unless
-another arrival gets more than 2 NM nearer the field; then it takes the
-nearest again. An aircraft rolling slower than 50 kt within 5 NM of the field
-counts as on the ground and is never named. The caption stays on one
-aircraft for at least eight seconds and fades in and out. A thin ring marks
+right with the corridor airfield under it. The bottom left names one
+arriving aircraft with its altitude in feet and its distance in nautical
+miles. It takes the nearest arrival at least 10 NM from that airfield, or
+when there is none the farthest arrival nearer in, and stays on it until the
+aircraft is inside 6 NM, below 2,000 ft, beyond 20 NM, no longer an arrival,
+or has not been heard for five seconds. A nearer aircraft never takes it
+over. So the caption moves on before the receiver loses an aircraft low on
+final, and never shows figures it no longer gets. With no arrival in that
+band it names a departure within 8 NM that is still being heard. The
+caption fades in and out. A thin ring marks
 that aircraft in the picture for as long as its caption shows, and an
 operator name too long to fit beside the count gives way to the callsign. The
 bottom right counts the arrivals and departures of the last hour. The caption
@@ -489,7 +490,7 @@ between the arrows and the brackets.
 | `--minimal-shore` | `off` | coastline, sea and land in `minimal` and `minimal3d` |
 | `--minimal-bar` | `off` | the bar with the clocks and the sun across the top of `minimal` and `minimal3d` |
 | `--minimal-board` | `off` | the flight strip board down the right quarter of `minimal3d` |
-| `--minimal-window` | `off` | the time, a caption on the nearest arrival or departure and the hour's count over `minimal3d` |
+| `--minimal-window` | `off` | the time, a caption on an arriving or departing aircraft and the hour's count over `minimal3d` |
 | `--minimal-approach` | `off` | a side view of the arrivals by distance from the field and height, top left of `minimal3d` |
 | `--lights` | `on` | the aircraft lights: `on`, `off`, or `auto` to leave them off in daylight |
 | `--stars` | `on` | stars in the 3D views' night sky |

@@ -3,7 +3,11 @@ package radar
 import (
 	"image"
 	"image/color"
+	"image/png"
 	"math"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -19,7 +23,7 @@ import (
 const (
 	windowArrivalNm      = 12.0 // inside the arrival reach
 	windowNearArrivalNm  = 8.0
-	windowFarArrivalNm   = 16.0 // outside it
+	windowFarArrivalNm   = 21.0 // outside it
 	windowDepartureNm    = 5.0  // inside the departure reach
 	windowFarDepartureNm = 10.0 // outside it
 
@@ -31,6 +35,10 @@ const (
 	windowWestDeg    = 270
 	windowNorthDeg   = 0
 )
+
+// windowNow is the frame clock of every windowFrame, and when windowPlane's
+// aircraft were last heard, so they are live unless a test ages them.
+func windowNow() time.Time { return time.Date(2026, time.November, 28, 14, 30, 0, 0, time.UTC) }
 
 // windowPlane is an aircraft nmEast of the field, heading west towards it.
 // A descent below 10,000 ft inside 30 nm reads as an arrival and a climb as a
@@ -47,6 +55,7 @@ func windowPlane(icao, callsign string, nmEast, vertRate float64) airplane.Snaps
 		Velocity: windowApproachKt,
 		VertRate: vertRate,
 		Latitude: boardFieldLat, Longitude: lon,
+		LastUpdate:      windowNow(),
 		PositionHistory: []airplane.PositionEntry{{Latitude: boardFieldLat, Longitude: lon, Altitude: windowLowFt}},
 	}
 }
@@ -59,7 +68,7 @@ func windowFrame(planes ...airplane.Snapshot) source.Frame {
 			Latitude: boardFieldLat, Longitude: boardFieldLon, HasFix: true, Mode: source.FixManual,
 		},
 		Corridors: boardCorridors(),
-		Now:       time.Date(2026, time.November, 28, 14, 30, 0, 0, time.UTC),
+		Now:       windowNow(),
 	}
 }
 
@@ -130,12 +139,28 @@ func TestNewWindowLayoutScalesWithTheHeight(t *testing.T) {
 	}
 }
 
+// aged is plane, last heard age before windowNow.
+func aged(plane airplane.Snapshot, age time.Duration) airplane.Snapshot {
+	plane.LastUpdate = windowNow().Add(-age)
+
+	return plane
+}
+
+// TestCaptionCandidate covers each branch of the free pick: the nearest
+// arrival at handoverNm or beyond, the farthest one nearer in, a departure,
+// and nothing, with each eligibility rule ruling a plane out on its own.
 func TestCaptionCandidate(t *testing.T) {
 	t.Parallel()
 
-	arrival := windowPlane(lightICAO, "KLM1452", windowArrivalNm, windowDescentFpm)
-	nearArrival := windowPlane("484AC2", "TRA6721", windowNearArrivalNm, windowDescentFpm)
-	farArrival := windowPlane("484AC3", "KLM88", windowFarArrivalNm, windowDescentFpm)
+	at14 := approachPlane("484AB1", "KLM1452", 14, windowLowFt)
+	at11 := approachPlane("484AB2", "TRA6721", 11, windowLowFt)
+	at8 := approachPlane("484AB3", "KLM88", 8, windowLowFt)
+	at7 := approachPlane("484AB4", "KLM40E", 7, windowLowFt)
+	at5 := approachPlane("484AB5", "KLM1782", 5, windowLowFt)
+	farArrival := approachPlane("484AB6", "KLM89", windowFarArrivalNm, windowLowFt)
+	low := approachPlane("484AB7", "KLM90", 12, arrivalFloorFt-100)
+	floor := approachPlane("484AB8", "KLM91", 12, arrivalFloorFt)
+	noHeight := approachPlane("484AB9", "KLM92", 12, 0)
 	departure := windowPlane("484AC4", "EZY12", windowDepartureNm, windowClimbFpm)
 	farDeparture := windowPlane("484AC5", "EZY13", windowFarDepartureNm, windowClimbFpm)
 	transit := windowPlane("484AC6", "DLH4", windowDepartureNm, 0)
@@ -151,15 +176,53 @@ func TestCaptionCandidate(t *testing.T) {
 	}{
 		{name: "nothing near", planes: []airplane.Snapshot{farArrival, farDeparture, transit, nowhere}},
 		{
-			name:     "the nearest arrival beats a nearer departure",
-			planes:   []airplane.Snapshot{departure, arrival, nearArrival},
-			wantICAO: nearArrival.ICAO, wantClass: source.TrackInbound,
+			name:     "the nearest at the hand-over distance or beyond, over nearer ones",
+			planes:   []airplane.Snapshot{at14, at5, at8, at11},
+			wantICAO: at11.ICAO, wantClass: source.TrackInbound,
 		},
 		{
-			name:     "a departure when no arrival is in reach",
-			planes:   []airplane.Snapshot{farArrival, departure, farDeparture},
+			name:     "the farthest nearer in when none is beyond it",
+			planes:   []airplane.Snapshot{at7, at5, at8},
+			wantICAO: at8.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival beats a nearer departure",
+			planes:   []airplane.Snapshot{departure, at7},
+			wantICAO: at7.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name: "a departure when no arrival is eligible",
+			planes: []airplane.Snapshot{
+				farArrival, at5, low, aged(at14, captionFreshFor+time.Millisecond), departure,
+			},
 			wantICAO: departure.ICAO, wantClass: source.TrackOutbound,
 		},
+		{
+			name:     "a stale arrival is passed over",
+			planes:   []airplane.Snapshot{aged(at11, captionFreshFor+time.Millisecond), at8},
+			wantICAO: at8.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival heard just within the freshness limit",
+			planes:   []airplane.Snapshot{aged(at11, captionFreshFor), at8},
+			wantICAO: at11.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival below the floor is passed over",
+			planes:   []airplane.Snapshot{low, at8},
+			wantICAO: at8.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an arrival on the floor counts",
+			planes:   []airplane.Snapshot{floor, at8},
+			wantICAO: floor.ICAO, wantClass: source.TrackInbound,
+		},
+		{
+			name:     "an unknown height does not rule an arrival out",
+			planes:   []airplane.Snapshot{noHeight, at8},
+			wantICAO: noHeight.ICAO, wantClass: source.TrackInbound,
+		},
+		{name: "a stale departure", planes: []airplane.Snapshot{aged(departure, captionFreshFor+time.Millisecond)}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
@@ -177,11 +240,10 @@ func TestCaptionCandidate(t *testing.T) {
 	}
 }
 
-// TestCaptionHoldsAndFades walks one caption through its life: up whole on
-// the first frame, held for captionHold after its aircraft has gone out of
-// reach, faded out over captionFade, then replaced by the next aircraft,
-// which fades in.
-func TestCaptionHoldsAndFades(t *testing.T) {
+// TestCaptionFades walks one caption through its life: up whole on the first
+// frame, let go at once when its aircraft goes stale, faded out over
+// captionFade, then replaced by the next aircraft, which fades in.
+func TestCaptionFades(t *testing.T) {
 	t.Parallel()
 
 	first := windowPlane(lightICAO, "KLM1452", windowArrivalNm, windowDescentFpm)
@@ -195,30 +257,29 @@ func TestCaptionHoldsAndFades(t *testing.T) {
 	step(0)
 	checkCaption(t, scene, "first frame", first.ICAO, 0, 1)
 
-	away := first
-	away.Longitude = windowPlane("", "", windowFarArrivalNm, 0).Longitude
-	src.frame = windowFrame(away, second)
+	src.frame = windowFrame(aged(first, captionFreshFor+time.Second), second)
 
-	step(captionHold / 2)
-	checkCaption(t, scene, "inside the hold", first.ICAO, captionHold/2, 1)
+	step(time.Second)
+	checkCaption(t, scene, "stale", first.ICAO, time.Second, 1)
 
-	step(captionHold)
-	checkCaption(t, scene, "the hold over", first.ICAO, captionHold, 1)
+	if !scene.caption.leaving {
+		t.Fatal("the caption stayed on an aircraft not heard for longer than captionFreshFor")
+	}
 
-	step(captionHold + captionFade/2)
-	checkCaption(t, scene, "half faded", first.ICAO, captionHold+captionFade/2, 0.5)
+	step(time.Second + captionFade/2)
+	checkCaption(t, scene, "half faded", first.ICAO, time.Second+captionFade/2, 0.5)
 
-	step(captionHold + captionFade)
-	checkCaption(t, scene, "the next one", second.ICAO, captionHold+captionFade, 0)
+	step(time.Second + captionFade)
+	checkCaption(t, scene, "the next one", second.ICAO, time.Second+captionFade, 0)
 
-	step(captionHold + captionFade*3/2)
-	checkCaption(t, scene, "the next one half up", second.ICAO, captionHold+captionFade*3/2, 0.5)
+	step(time.Second + captionFade*3/2)
+	checkCaption(t, scene, "the next one half up", second.ICAO, time.Second+captionFade*3/2, 0.5)
 }
 
 // TestCaptionLetsGo covers the other ways a caption ends: its aircraft
-// leaving the frame, a departure giving way to an arrival, a fade out that
-// starts before the fade in has finished, and a render clock that runs
-// backwards.
+// leaving the frame, a departure giving way to an arrival or going stale, a
+// fade out that starts before the fade in has finished, and a render clock
+// that runs backwards.
 func TestCaptionLetsGo(t *testing.T) {
 	t.Parallel()
 
@@ -246,33 +307,33 @@ func TestCaptionLetsGo(t *testing.T) {
 		}
 	})
 
-	t.Run("a departure gives way to an arrival after the hold", func(t *testing.T) {
-		t.Parallel()
+	for _, testCase := range []struct {
+		name   string
+		planes []airplane.Snapshot
+		want   bool
+	}{
+		{name: "a departure gives way to an arrival", planes: []airplane.Snapshot{departure, arrival}, want: true},
+		{
+			name:   "a departure goes stale",
+			planes: []airplane.Snapshot{aged(departure, captionFreshFor+time.Millisecond)}, want: true,
+		},
+		{name: "a departure still climbing out", planes: []airplane.Snapshot{departure}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 
-		scene, src := windowScene(t, windowFrame(departure))
-		scene.followCaption(src.frame, 0)
+			scene, src := windowScene(t, windowFrame(departure))
+			scene.followCaption(src.frame, 0)
 
-		src.frame = windowFrame(departure, arrival)
-		scene.followCaption(src.frame, time.Second)
-		checkCaption(t, scene, "inside the hold", departure.ICAO, time.Second, 1)
+			src.frame = windowFrame(testCase.planes...)
+			scene.followCaption(src.frame, time.Second)
 
-		scene.followCaption(src.frame, captionHold)
-
-		if !scene.caption.leaving {
-			t.Error("the departure kept the caption with an arrival in reach")
-		}
-	})
-
-	t.Run("an arrival keeps it while it still qualifies", func(t *testing.T) {
-		t.Parallel()
-
-		scene, src := windowScene(t, windowFrame(arrival))
-		scene.followCaption(src.frame, 0)
-
-		src.frame = windowFrame(arrival, departure)
-		scene.followCaption(src.frame, 2*captionHold)
-		checkCaption(t, scene, "still qualifying", arrival.ICAO, 2*captionHold, 1)
-	})
+			if scene.caption.icao != departure.ICAO || scene.caption.leaving != testCase.want {
+				t.Errorf("caption on %q leaving %v, want %q leaving %v", scene.caption.icao, scene.caption.leaving,
+					departure.ICAO, testCase.want)
+			}
+		})
+	}
 
 	t.Run("going away during the fade in", func(t *testing.T) {
 		t.Parallel()
@@ -298,16 +359,14 @@ func TestCaptionLetsGo(t *testing.T) {
 	})
 }
 
-// captionQueue is four arrivals on a three-degree path at 12, 6, 3 and 1 NM,
-// listed furthest first so the pick cannot lean on the frame's order. It is
-// the live frame the caption got wrong: a far arrival named while three
-// nearer ones were on the strip.
+// captionQueue is four arrivals on a three-degree path at 14, 11, 8 and 4 NM,
+// listed farthest first so the pick cannot lean on the frame's order.
 func captionQueue() []airplane.Snapshot {
 	return []airplane.Snapshot{
-		approachPlane(captionFarICAO, "KLC42U", 12, 12*glideFtPerNm),
-		approachPlane("484AE3", "KLM88U", 6, 6*glideFtPerNm),
-		approachPlane(captionNextICAO, "KLM40E", 3, 3*glideFtPerNm),
-		approachPlane(captionFirstICAO, "KLM1782", 1, glideFtPerNm),
+		approachPlane(captionFarICAO, "KLC42U", 14, 14*glideFtPerNm),
+		approachPlane(captionFirstICAO, "KLM88U", 11, 11*glideFtPerNm),
+		approachPlane(captionNextICAO, "KLM40E", 8, 8*glideFtPerNm),
+		approachPlane("484AE3", "KLM1782", 4, 4*glideFtPerNm),
 	}
 }
 
@@ -318,75 +377,76 @@ const (
 	captionFarICAO   = "484AE4"
 )
 
-// TestCaptionNamesTheNextToLand checks the caption is on the arrival nearest
-// the field, and moves to the one behind it once that one has landed or
-// gone, not before.
-func TestCaptionNamesTheNextToLand(t *testing.T) {
-	t.Parallel()
+// moved is plane placed nm east of the field on the glide path.
+func moved(plane airplane.Snapshot, nm float64) airplane.Snapshot {
+	there := approachPlane(plane.ICAO, plane.Callsign, nm, nm*glideFtPerNm)
+	plane.Longitude, plane.Altitude = there.Longitude, there.Altitude
 
-	t.Run("the nearest, then the next once it has landed", func(t *testing.T) {
-		t.Parallel()
-
-		planes := captionQueue()
-		scene, src := windowScene(t, windowFrame(planes...))
-		scene.followCaption(src.frame, 0)
-		checkCaption(t, scene, "first frame", captionFirstICAO, 0, 1)
-
-		planes[3].Velocity = windowTaxiKt
-		src.frame = windowFrame(planes...)
-		scene.followCaption(src.frame, captionHold)
-
-		if !scene.caption.leaving {
-			t.Fatal("the caption stayed on an aircraft that has landed")
-		}
-
-		scene.followCaption(src.frame, captionHold+captionFade)
-		checkCaption(t, scene, "after the fade", captionNextICAO, captionHold+captionFade, 0)
-	})
-
-	t.Run("the next once the first has gone from the frame", func(t *testing.T) {
-		t.Parallel()
-
-		planes := captionQueue()
-		scene, src := windowScene(t, windowFrame(planes...))
-		scene.followCaption(src.frame, 0)
-
-		src.frame = windowFrame(planes[:3]...)
-		scene.followCaption(src.frame, time.Second)
-		scene.followCaption(src.frame, time.Second+captionFade)
-		checkCaption(t, scene, "after the fade", captionNextICAO, time.Second+captionFade, 0)
-	})
-
-	t.Run("a far arrival gives way to the ones ahead of it", func(t *testing.T) {
-		t.Parallel()
-
-		planes := captionQueue()
-		scene, src := windowScene(t, windowFrame(planes[0]))
-		scene.followCaption(src.frame, 0)
-		checkCaption(t, scene, "alone", captionFarICAO, 0, 1)
-
-		src.frame = windowFrame(planes...)
-		scene.followCaption(src.frame, captionHold/2)
-		checkCaption(t, scene, "inside the hold", captionFarICAO, captionHold/2, 1)
-
-		scene.followCaption(src.frame, captionHold)
-		scene.followCaption(src.frame, captionHold+captionFade)
-		checkCaption(t, scene, "after the hold", captionFirstICAO, captionHold+captionFade, 0)
-	})
+	return plane
 }
 
-// TestCaptionKeepsItsArrival checks what does not move a held arrival's
-// caption, and what does besides landing.
+// TestCaptionHandsOverEarly checks the caption takes the arrival with a few
+// minutes left to fly rather than the one about to land, keeps it while a
+// nearer one goes in ahead, and hands over once it is inside arrivalInsideNm.
+func TestCaptionHandsOverEarly(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name     string
+		planes   []airplane.Snapshot
+		wantNext string
+	}{
+		{name: "to the next at the hand-over distance or beyond", planes: captionQueue(), wantNext: captionFarICAO},
+		{name: "to the farthest nearer in when none is beyond", planes: captionQueue()[1:], wantNext: captionNextICAO},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			planes := testCase.planes
+			scene, src := windowScene(t, windowFrame(planes...))
+			scene.followCaption(src.frame, 0)
+			checkCaption(t, scene, "first frame", captionFirstICAO, 0, 1)
+
+			held := slices.IndexFunc(planes, func(plane airplane.Snapshot) bool {
+				return plane.ICAO == captionFirstICAO
+			})
+			planes[held] = moved(planes[held], 7)
+			src.frame = windowFrame(planes...)
+			scene.followCaption(src.frame, time.Minute)
+			checkCaption(t, scene, "nearer in", captionFirstICAO, time.Minute, 1)
+
+			planes[held] = moved(planes[held], arrivalInsideNm)
+			src.frame = windowFrame(planes...)
+			scene.followCaption(src.frame, 2*time.Minute)
+
+			if !scene.caption.leaving {
+				t.Fatal("the caption stayed on an arrival inside arrivalInsideNm")
+			}
+
+			scene.followCaption(src.frame, 2*time.Minute+captionFade)
+			checkCaption(t, scene, "after the fade", testCase.wantNext, 2*time.Minute+captionFade, 0)
+		})
+	}
+}
+
+// TestCaptionKeepsItsArrival checks each reason a held arrival gives up the
+// caption, and what does not move it.
 func TestCaptionKeepsItsArrival(t *testing.T) {
 	t.Parallel()
 
-	held := approachPlane("484AF1", "KLM88U", 6, 6*glideFtPerNm)
+	held := approachPlane("484AF1", "KLM88U", 11, windowLowFt)
 	level := held
 	level.VertRate, level.Heading = 0, windowNorthDeg
 	goAround := held
 	goAround.VertRate = windowClimbFpm
 	lost := held
 	lost.Latitude, lost.Longitude = 0, 0
+	low := held
+	low.Altitude = arrivalFloorFt - 1
+	noHeight := held
+	noHeight.Altitude = 0
+	inside := approachPlane(held.ICAO, held.Callsign, arrivalInsideNm-0.1, windowLowFt)
+	beyond := approachPlane(held.ICAO, held.Callsign, arrivalReachNm+0.1, windowLowFt)
 
 	for _, testCase := range []struct {
 		name     string
@@ -394,12 +454,19 @@ func TestCaptionKeepsItsArrival(t *testing.T) {
 		wantKept bool
 	}{
 		{
-			name:     "another a little nearer",
-			planes:   []airplane.Snapshot{held, approachPlane("484AF2", "KLM40E", 4.5, 4.5*glideFtPerNm)},
+			name:     "another much nearer",
+			planes:   []airplane.Snapshot{held, approachPlane("484AF2", "KLM40E", 7, windowLowFt)},
 			wantKept: true,
 		},
 		{name: "a level leg across the field", planes: []airplane.Snapshot{level}, wantKept: true},
+		{name: "its height unknown", planes: []airplane.Snapshot{noHeight}, wantKept: true},
+		{name: "heard just within the limit", planes: []airplane.Snapshot{aged(held, captionFreshFor)}, wantKept: true},
+		{name: "inside the inner distance", planes: []airplane.Snapshot{inside}},
+		{name: "below the floor", planes: []airplane.Snapshot{low}},
+		{name: "stale", planes: []airplane.Snapshot{aged(held, captionFreshFor+time.Millisecond)}},
+		{name: "gone from the frame"},
 		{name: "a go-around", planes: []airplane.Snapshot{goAround}},
+		{name: "beyond reach", planes: []airplane.Snapshot{beyond}},
 		{name: "its position lost", planes: []airplane.Snapshot{lost}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -409,7 +476,7 @@ func TestCaptionKeepsItsArrival(t *testing.T) {
 			scene.followCaption(src.frame, 0)
 
 			src.frame = windowFrame(testCase.planes...)
-			scene.followCaption(src.frame, 2*captionHold)
+			scene.followCaption(src.frame, time.Second)
 
 			if kept := scene.caption.icao == held.ICAO && !scene.caption.leaving; kept != testCase.wantKept {
 				t.Errorf("kept %v, want %v", kept, testCase.wantKept)
@@ -419,8 +486,9 @@ func TestCaptionKeepsItsArrival(t *testing.T) {
 }
 
 // TestLandedIsNotAnArrival checks that an aircraft rolling slowly at the
-// field is neither captioned nor plotted, and that an unknown ground speed
-// or a slow aircraft further out is not taken for one on the ground.
+// field is not plotted on the strip, and that an unknown ground speed or a
+// slow aircraft further out is not taken for one on the ground. The caption
+// never looks this close in, since landedReachNm is inside arrivalInsideNm.
 func TestLandedIsNotAnArrival(t *testing.T) {
 	t.Parallel()
 
@@ -430,33 +498,27 @@ func TestLandedIsNotAnArrival(t *testing.T) {
 	unknown.ICAO, unknown.Velocity = "484AF4", -1
 	slowFar := approachPlane("484AF5", "PHABC", landedReachNm+1, 1500)
 	slowFar.Velocity = windowTaxiKt
-	behind := approachPlane("484AF6", "KLM40E", 9, 9*glideFtPerNm)
 
 	for _, testCase := range []struct {
-		name   string
-		planes []airplane.Snapshot
-		want   string
+		name        string
+		plane       airplane.Snapshot
+		wantPlotted bool
 	}{
-		{name: "taxiing in", planes: []airplane.Snapshot{taxiing, behind}, want: behind.ICAO},
-		{name: "no ground speed yet", planes: []airplane.Snapshot{unknown, behind}, want: unknown.ICAO},
-		{name: "slow, outside the field", planes: []airplane.Snapshot{slowFar, behind}, want: slowFar.ICAO},
+		{name: "taxiing in", plane: taxiing},
+		{name: "no ground speed yet", plane: unknown, wantPlotted: true},
+		{name: "slow, outside the field", plane: slowFar, wantPlotted: true},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			frame := windowFrame(testCase.planes...)
+			frame := windowFrame(testCase.plane)
 			scene := approachScene(t, frame, false)
-
-			if pick := scene.captionCandidate(frame); pick.plane.ICAO != testCase.want {
-				t.Errorf("caption on %q, want %q", pick.plane.ICAO, testCase.want)
-			}
-
 			lay := approachLay(t, approachTestWidth, approachTestHeight)
 			strip, _ := scene.newApproachLayout(&lay)
-			_, plotted := scene.approachDotFor(&testCase.planes[0], frame.Corridors, &strip)
 
-			if plotted != (testCase.planes[0].ICAO == testCase.want) {
-				t.Errorf("%s plotted %v", testCase.planes[0].ICAO, plotted)
+			_, plotted := scene.approachDotFor(&testCase.plane, frame.Corridors, &strip)
+			if plotted != testCase.wantPlotted {
+				t.Errorf("plotted %v, want %v", plotted, testCase.wantPlotted)
 			}
 		})
 	}
@@ -1124,5 +1186,83 @@ func TestGlyphTop(t *testing.T) {
 		if testCase.got != testCase.wanted {
 			t.Errorf("%s: top row %d, want %d", testCase.name, testCase.got, testCase.wanted)
 		}
+	}
+}
+
+// handoverPlane is an arrival distanceNm east of the field on a three-degree path,
+// with a trail back along the way it came, so the still shows a queue.
+func handoverPlane(icao, callsign string, distanceNm float64) airplane.Snapshot {
+	const trailFixes = 8
+
+	plane := approachPlane(icao, callsign, distanceNm, distanceNm*glideFtPerNm)
+	plane.PositionHistory = make([]airplane.PositionEntry, 0, trailFixes)
+
+	for fix := range trailFixes {
+		back := distanceNm + float64(trailFixes-fix)*0.5
+		there := approachPlane(icao, callsign, back, back*glideFtPerNm)
+		plane.PositionHistory = append(plane.PositionHistory,
+			airplane.PositionEntry{Latitude: there.Latitude, Longitude: there.Longitude, Altitude: there.Altitude})
+	}
+
+	return plane
+}
+
+// TestCaptionHandoverPNG writes the two stills of the hand-over to a
+// directory an operator names: the caption on the arrival at 11 NM while a
+// nearer one is at 4 NM, then, once that one has come inside arrivalInsideNm,
+// on the next one out. The demo fleet seldom lines up like this on its own.
+//
+// It is skipped unless USCOPE_PNG_DIR is set.
+func TestCaptionHandoverPNG(t *testing.T) {
+	t.Parallel()
+
+	dir := os.Getenv("USCOPE_PNG_DIR")
+	if dir == "" {
+		t.Skip("USCOPE_PNG_DIR is not set")
+	}
+
+	held := handoverPlane("484AE1", "KLM1452", 11)
+	ahead := handoverPlane("484AE3", "TRA6721", 4)
+	next := handoverPlane("484AE4", "KLM88", 14)
+	scene, src := windowScene(t, windowFrame(next, held, ahead))
+	scene.Apply(Settings{
+		View: ViewMinimal3D, Window: true, Approach: true, Colour: ColourCorridor, RangeNm: waterProbeRangeNm,
+	})
+	scene.SetPalette(theme.VectorNight)
+
+	canv, err := canvas.New(1920, 1080)
+	if err != nil {
+		t.Fatalf("canvas.New: %v", err)
+	}
+
+	scene.Draw(canv, 0)
+	writeHandoverPNG(t, filepath.Join(dir, "handover-before.png"), canv)
+
+	src.frame = windowFrame(handoverPlane(next.ICAO, next.Callsign, 12.6), handoverPlane(held.ICAO, held.Callsign, 5.6))
+
+	for elapsed := time.Second; elapsed <= 3*time.Second; elapsed += time.Second / 2 {
+		scene.Draw(canv, elapsed)
+	}
+
+	if scene.caption.icao != next.ICAO {
+		t.Fatalf("caption on %q after the hand-over, want %q", scene.caption.icao, next.ICAO)
+	}
+
+	writeHandoverPNG(t, filepath.Join(dir, "handover-after.png"), canv)
+}
+
+// writeHandoverPNG writes canv to path.
+func writeHandoverPNG(t *testing.T, path string, canv *canvas.Canvas) {
+	t.Helper()
+
+	file, err := os.Create(path) //nolint:gosec // an operator-named directory, the trust boundary --png also runs at.
+	if err != nil {
+		t.Fatalf("os.Create(%s): %v", path, err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	if err := png.Encode(file, canv.Image()); err != nil {
+		t.Fatalf("png.Encode(%s): %v", path, err)
 	}
 }
