@@ -391,7 +391,7 @@ func bind(set *flag.FlagSet) *rawFlags {
 		"draw the flight strip board in a column down the right quarter of minimal3d: on or off. "+
 			"j flips it while it runs")
 	set.StringVar(&raw.minWindow, "minimal-window", defaultOff,
-		"draw the time, a caption on the nearest arrival or departure and the hour's count over minimal3d: on or off")
+		"draw the time, a caption on an arriving or departing aircraft and the hour's count over minimal3d: on or off")
 	set.StringVar(&raw.minApproach, "minimal-approach", defaultOff,
 		"draw the arrivals by distance and height in a side view at the top left of minimal3d: on or off")
 	set.StringVar(&raw.lights, "lights", defaultOn,

@@ -679,8 +679,13 @@ func (p *approachProbe) coversNext(box image.Rectangle, row int) bool {
 }
 
 // box is the callsign's box with its left edge at x, on row.
+//
+// The rows stand on the plain dot's radius even over the focus, whose larger
+// disc takes one of the gap's pixels. Measured from the focus disc, the top
+// row of the farthest dot in a tight bunch left the panel, and since the
+// caption hands over early the focus is often that dot.
 func (p *approachProbe) box(x, row int) image.Rectangle {
-	bottom := p.dot.y - approachRadius(p.strip, p.dot) - p.strip.scale*approachLabelGap - row*p.strip.pitch
+	bottom := p.dot.y - p.strip.scale*(approachDotRadius+approachLabelGap) - row*p.strip.pitch
 
 	return image.Rect(x, bottom-p.height, x+p.width, bottom)
 }
