@@ -81,14 +81,18 @@ const (
 	arrivalReachNm   = 20.0
 	departureReachNm = 8.0
 
-	// arrivalInsideNm and arrivalFloorFt are where the caption lets an
-	// arrival go: nearer than six miles, or lower than 2,000 ft, which on a
-	// three-degree path comes at about the same place. The receiver loses
-	// arrivals four to five miles out, and a caption kept on one past that
-	// sat on its last figures until the track expired. Letting go first hands
-	// the caption to the next one while that one is still heard.
+	// arrivalInsideNm is where the caption lets an arrival go: nearer than
+	// six miles. The receiver loses arrivals four to five miles out, and a
+	// caption kept on one past that sat on its last figures until the track
+	// expired. Letting go first hands the caption to the next one while that
+	// one is still heard.
 	arrivalInsideNm = 6.0
-	arrivalFloorFt  = 2000.0
+
+	// arrivalFloorFt only catches an aircraft that is low while still outside
+	// arrivalInsideNm. It has to sit under the 2,000 ft Schiphol's arrivals
+	// fly level at from about 10 NM until they meet the glide path near 6 NM:
+	// at 2,000 ft the caption dropped them four miles early.
+	arrivalFloorFt = 1500.0
 
 	// handoverNm is how far out a free caption looks first. It takes the
 	// nearest arrival at or beyond it, so the one it names has a few minutes
@@ -381,9 +385,11 @@ func lastSpace[T string | []byte](line T) int {
 // followCaption decides which aircraft the caption is on for this frame.
 //
 // The caption names an arrival with some of its approach still to fly. Free,
-// it takes the eligible arrival nearest the field at handoverNm or beyond,
-// else the eligible arrival farthest out, else the nearest live departure
-// within departureReachNm. Eligible means within arrivalReachNm, outside
+// it looks first at the eligible arrivals on the approach, those known to be
+// at or under approachCeilingFt: the nearest at handoverNm or beyond, else
+// the farthest nearer in. Then the same two steps over the eligible arrivals
+// higher up or of unknown height, then the nearest live departure within
+// departureReachNm. Eligible means within arrivalReachNm, outside
 // arrivalInsideNm, not known to be under arrivalFloorFt, and heard within
 // captionFreshFor. A held arrival keeps the caption until it stops being
 // eligible, however near another one comes, so the caption moves once per
@@ -497,11 +503,18 @@ func (p *captionPick) farther(plane airplane.Snapshot, distanceNm float64) {
 }
 
 // captionCandidate is the aircraft the caption would pick if it were free:
-// the nearest eligible arrival at handoverNm or beyond, else the farthest
-// eligible arrival, else the nearest departure in reach.
+// among the eligible arrivals on the approach, the nearest at handoverNm or
+// beyond, else the farthest nearer in; then the same over the rest of the
+// eligible arrivals; else the nearest departure in reach.
+//
+// An arrival high above the approach, on a downwind or a wide circuit, can
+// sit between 6 and 12 NM for minutes. Picked first, it held the caption
+// while the aircraft on the final under it went unnamed. Only the pick
+// prefers the approach: a held aircraft that climbs keeps the caption.
 func (s *Scene) captionCandidate(frame source.Frame) captionPick {
-	ahead := captionPick{class: source.TrackInbound}
-	inside := captionPick{class: source.TrackInbound}
+	arrival := captionPick{class: source.TrackInbound}
+	ahead := [arrivalTiers]captionPick{arrival, arrival}
+	inside := ahead
 	departure := captionPick{class: source.TrackOutbound}
 
 	for _, plane := range frame.Planes {
@@ -510,23 +523,39 @@ func (s *Scene) captionCandidate(frame source.Frame) captionPick {
 			continue
 		}
 
+		tier := s.arrivalTier(plane)
+
 		switch {
 		case class == source.TrackOutbound:
 			departure.nearer(plane, distanceNm)
 		case distanceNm >= handoverNm:
-			ahead.nearer(plane, distanceNm)
+			ahead[tier].nearer(plane, distanceNm)
 		default:
-			inside.farther(plane, distanceNm)
+			inside[tier].farther(plane, distanceNm)
 		}
 	}
 
-	for _, pick := range [...]captionPick{ahead, inside, departure} {
+	for _, pick := range [...]captionPick{ahead[0], inside[0], ahead[1], inside[1], departure} {
 		if pick.found {
 			return pick
 		}
 	}
 
 	return captionPick{}
+}
+
+// arrivalTiers is how many groups the free pick sorts arrivals into: those
+// on the approach first, then the rest.
+const arrivalTiers = 2
+
+// arrivalTier is 0 for an aircraft known to be at or under the approach
+// strip's ceiling and 1 for one above it or of unknown height.
+func (s *Scene) arrivalTier(plane airplane.Snapshot) int {
+	if feet, known := s.captionHeight(plane.Altitude); known && feet <= approachCeilingFt {
+		return 0
+	}
+
+	return 1
 }
 
 // captionClass is an aircraft's track class, its distance from the field,
