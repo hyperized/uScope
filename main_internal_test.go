@@ -28,6 +28,7 @@ import (
 	"github.com/hyperized/uScope/pkg/backend"
 	"github.com/hyperized/uScope/pkg/fbdev"
 	"github.com/hyperized/uScope/pkg/rotate"
+	"github.com/hyperized/uScope/pkg/runways"
 	"github.com/hyperized/uScope/pkg/shore"
 )
 
@@ -89,6 +90,7 @@ const (
 	flagStars       = "--stars"
 	flagCorridors   = "--corridors"
 	flagAirways     = "--airways"
+	flagRunways     = "--runways"
 	flagCorrField   = "--corridor-field"
 	flagHalfLife    = "--corridor-half-life"
 
@@ -3060,6 +3062,26 @@ func TestRunReportsShoreDataItCannotDecode(t *testing.T) { //nolint:paralleltest
 	}
 }
 
+// TestRunReportsRunwayDataItCannotDecode is the shore test above for the
+// runways, which are loaded the same way and fail the same way. Not parallel
+// for the same reason.
+func TestRunReportsRunwayDataItCannotDecode(t *testing.T) { //nolint:paralleltest // rewrites the loadRunways seam
+	original := loadRunways
+	loadRunways = func() (*runways.Set, error) { return nil, errUnrelated }
+
+	t.Cleanup(func() { loadRunways = original })
+
+	var stdout, stderr bytes.Buffer
+
+	if got := run([]string{flagDemo}, &stdout, &stderr); got != exitFailure {
+		t.Errorf("run() exit code = %d, want %d", got, exitFailure)
+	}
+
+	if !strings.Contains(stderr.String(), "runway") || !strings.Contains(stderr.String(), errUnrelated.Error()) {
+		t.Errorf("run() stderr = %q, want it to name the runway data and the failure", stderr.String())
+	}
+}
+
 // TestBatteryOptionOff checks that --battery off starts no watcher and says
 // nothing on stderr. The option itself is app.WithBattery(nil), whose nil
 // handling internal/app tests.
@@ -3484,6 +3506,51 @@ func TestParseFlagsAirwaysRefused(t *testing.T) {
 
 			if _, err := parseFlags([]string{flagAirways, value}); !errors.Is(err, errAirways) {
 				t.Errorf("parseFlags(--airways %q) error = %v, want errAirways", value, err)
+			}
+		})
+	}
+}
+
+// TestRadarSettingsCarriesTheRunways checks that --runways reaches the
+// scene's settings block, and that it starts off.
+func TestRadarSettingsCarriesTheRunways(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{name: caseDefault},
+		{name: "on", args: []string{flagRunways, defaultOn}, want: true},
+		{name: offValue, args: []string{flagRunways, offValue}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := parseFlags(testCase.args)
+			if err != nil {
+				t.Fatalf("parseFlags: %v", err)
+			}
+
+			if got := radarSettings(cfg).Runways; got != testCase.want {
+				t.Errorf("radarSettings().Runways = %t, want %t", got, testCase.want)
+			}
+		})
+	}
+}
+
+// TestParseFlagsRunwaysRefused checks --runways takes the on/off allow list
+// and nothing else.
+func TestParseFlagsRunwaysRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, value := range []string{"ON", "enabled", "1", ""} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+
+			if _, err := parseFlags([]string{flagRunways, value}); !errors.Is(err, errRunways) {
+				t.Errorf("parseFlags(--runways %q) error = %v, want errRunways", value, err)
 			}
 		})
 	}

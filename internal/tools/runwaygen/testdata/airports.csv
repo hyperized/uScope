@@ -1,0 +1,8 @@
+"id","name","type","ident","latitude_deg","longitude_deg","gps_code","icao_code","iata_code"
+1,"Amsterdam Airport Schiphol","large_airport","EHAM",52.308601,4.76389,"EHAM","EHAM","AMS"
+2,"Fixture Gps Field","medium_airport","1A2B",40.0,-100.0,"K1A2","","FGF"
+3,"Fixture Ident Field","medium_airport","US-0001",0.0,0.0,"","",""
+4,"Small Field","small_airport","EHSM",52.1,4.1,"EHSM","EHSM",""
+5,"Nameless","large_airport","BAD!",10.0,10.0,"","",""
+6,"Lowercase Field","large_airport","LOWR",48.1,16.5,"ab","lowr",""
+7,"Closed Field","large_airport","EHCL",52.0,5.0,"EHCL","EHCL",""

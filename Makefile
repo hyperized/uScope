@@ -19,7 +19,7 @@ GOARCH_DEV ?= arm64
 BEAST ?=
 
 .PHONY: all build build-aarch64 build-macos run run-demo run-airline run-3d run-beast \
-        run-blocks run-pattern shore-data test \
+        run-blocks run-pattern shore-data runway-data test test-integration \
         test-coverage lint fmt ship pattern radar test-device clean
 
 all: build
@@ -104,8 +104,21 @@ shore-data:
 	  -land-out pkg/shore/land.bin.gz; \
 	ls -l pkg/shore/shore.bin.gz pkg/shore/land.bin.gz
 
+# Rebuild the embedded runways from OurAirports. The generator downloads the
+# two CSV files itself, about 17 MB, and keeps neither; the same two files
+# always pack to the same bytes. OurAirports publishes daily, so run it when
+# the runways look out of date, not as part of a build.
+runway-data:
+	go run ./internal/tools/runwaygen -out pkg/runways/runways.bin.gz
+	ls -l pkg/runways/runways.bin.gz
+
 test:
 	go test -race -cover ./...
+
+# The tests that need the network or a device are behind the integration tag.
+# This runs the ones a development machine can: the runway download.
+test-integration:
+	go test -race -tags integration ./internal/tools/runwaygen/
 
 test-coverage:
 	go test -coverprofile=coverage.out ./...

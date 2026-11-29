@@ -129,6 +129,7 @@ var (
 	errStars       = errors.New(appName + ": --stars must be on or off")
 	errCorridors   = errors.New(appName + ": --corridors must be on or off")
 	errAirways     = errors.New(appName + ": --airways must be on or off")
+	errRunways     = errors.New(appName + ": --runways must be on or off")
 	errCorrField   = errors.New(appName + ": --corridor-field must be an airfield's four-letter ICAO code, or empty")
 	errHalfLife    = errors.New(appName + ": --corridor-half-life must be an interval from 10m to 24h")
 	errMinShore    = errors.New(appName + ": --minimal-shore must be on or off")
@@ -198,6 +199,7 @@ type config struct {
 	stars           radar.Toggle
 	corridors       radar.Toggle
 	airways         bool
+	runways         bool
 	rangeNm         float64
 	recentre        time.Duration
 	view            radar.View
@@ -289,6 +291,7 @@ type rawFlags struct {
 	stars       string
 	corridors   string
 	airways     string
+	runways     string
 	corrField   string
 	halfLife    string
 	history     string
@@ -376,10 +379,7 @@ func bind(set *flag.FlagSet) *rawFlags {
 		"which aircraft to draw: all, low, mid or high while colouring by altitude, in, out or other "+
 			"while colouring by corridor, and below-high in either for everything under 25,000 ft. "+
 			"f cycles them while it runs")
-	set.StringVar(&raw.airports, "airports", defaultOn,
-		"draw the airfield markers on the scope: on or off")
-	set.StringVar(&raw.shore, "shore", defaultOn,
-		"draw the coastline and the water fill under the scope: on or off")
+	bindMap(set, raw)
 	set.StringVar(&raw.minShore, "minimal-shore", defaultOff,
 		"draw the coastline in minimal and minimal3d: on or off. m flips it while it runs")
 	set.StringVar(&raw.minAirports, "minimal-airports", defaultOn,
@@ -435,6 +435,17 @@ func bind(set *flag.FlagSet) *rawFlags {
 		"stop after this many frames, 0 to run until quit, up to 1000")
 
 	return raw
+}
+
+// bindMap declares the switches for what is drawn on the ground under the
+// scope: the airfields, the coast and the runways.
+func bindMap(set *flag.FlagSet, raw *rawFlags) {
+	set.StringVar(&raw.airports, "airports", defaultOn,
+		"draw the airfield markers on the scope: on or off")
+	set.StringVar(&raw.shore, "shore", defaultOn,
+		"draw the coastline and the water fill under the scope: on or off")
+	set.StringVar(&raw.runways, "runways", defaultOff,
+		"draw the runways of large and medium airports to scale, in every view: on or off")
 }
 
 // bindCorridors declares the corridor flags. The switch is the radar's and
@@ -583,6 +594,7 @@ func (raw rawFlags) display() (display, error) {
 			Stars:           overlays.Stars,
 			Corridors:       overlays.Corridors,
 			Airways:         overlays.Airways,
+			Runways:         overlays.Runways,
 
 			View:       view,
 			Exaggerate: camera.Exaggerate,
@@ -750,6 +762,7 @@ func (raw rawFlags) validated() (config, error) {
 		stars:           show.radar.Stars,
 		corridors:       show.radar.Corridors,
 		airways:         show.radar.Airways,
+		runways:         show.radar.Runways,
 		rangeNm:         show.radar.RangeNm,
 		recentre:        show.radar.Recentre,
 		view:            show.radar.View,
@@ -1015,9 +1028,9 @@ func parseShore(text string) (radar.Toggle, error) {
 	return toggle, nil
 }
 
-// overlays parses the ten on/off switches, the scope's pair, the bare
-// views' pair, bar and board, the aircraft lights, the stars, the corridors
-// and the airways, into the Settings fields they fill. They are one helper so display stays a flat list of
+// overlays parses the eleven on/off switches, the scope's pair, the bare
+// views' pair, bar and board, the aircraft lights, the stars, the corridors,
+// the airways and the runways, into the Settings fields they fill. They are one helper so display stays a flat list of
 // parses rather than growing past funlen.
 func (raw rawFlags) overlays() (radar.Settings, error) {
 	airports, err := parseAirports(raw.airports)
@@ -1059,6 +1072,13 @@ func (raw rawFlags) overlays() (radar.Settings, error) {
 	}
 
 	minimal.Airways = airways
+
+	runways, err := parseMinimal(raw.runways, errRunways)
+	if err != nil {
+		return radar.Settings{}, err
+	}
+
+	minimal.Runways = runways
 
 	return minimal, nil
 }

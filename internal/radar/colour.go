@@ -369,6 +369,12 @@ type Settings struct {
 	// MinimalBar is one: off is the default. They are part of the exposure,
 	// so they need Corridors on as well.
 	Airways bool
+
+	// Runways is whether the runways are drawn to scale on the ground, in
+	// every view. A plain bool for the reason MinimalBar is one: off is the
+	// default. It draws nothing unless the scene was handed the data through
+	// WithRunways.
+	Runways bool
 }
 
 // Apply sets the whole block on a scene that is already built, which is how
@@ -402,6 +408,7 @@ func (s *Scene) Apply(set Settings) {
 	s.stars = set.Stars.On()
 	s.corridors = set.Corridors.On()
 	s.airways = set.Airways
+	s.runways = set.Runways
 }
 
 // admit is the filter value if this mode's f cycle holds it, and ALL if not.

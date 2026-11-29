@@ -8,6 +8,11 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- `--runways on` draws the runways of large and medium airports in every
+  view, each a stroke between its two real thresholds, to scale and at least
+  two pixels wide. The data is OurAirports' runway list, hard surfaces only,
+  packed into an 87 KB file in the binary; `make runway-data` rebuilds it. Off
+  by default, and with it off every picture is the same byte for byte.
 - `--minimal-window on` draws three pieces of type over the bare 3D view for
   a stream with nothing else on screen: the local time and the corridor
   airfield at the top right, a caption on the nearest arrival within 15 NM
