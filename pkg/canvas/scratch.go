@@ -1,5 +1,7 @@
 package canvas
 
+import "math/bits"
+
 // scratchSize is how far a canvas's fill scratch has grown, slice by slice,
 // with the per-layer slices of FillLayersZoned's sweeps taken at their
 // largest.
@@ -67,17 +69,26 @@ func (c *Canvas) reserveScratch(want scratchSize) {
 
 // reserve is s, empty, with room for at least n.
 //
-// It makes a new slice of exactly n rather than growing s the way append
-// does. The capacities it is handed are the bands' own, which append grew
-// with room to spare already; growing by append again would overshoot, the
-// overshoot would be read back as the next high-water mark, and the bands
-// would double each other on every replay.
+// It makes a new slice of n rounded up to a power of two, rather than
+// growing s the way append does. Append's overshoot depends on the
+// capacity it starts from, so read back as the next high-water mark it
+// would have the bands doubling one another on every replay; a power of two
+// rounds to itself. The headroom also means the bands grow again only when
+// the largest of them passes the next power of two, so the growth an orbit
+// brings dies out instead of trickling on.
 func reserve[T any](s []T, n int) []T {
 	if cap(s) >= n {
 		return s[:0]
 	}
 
-	return make([]T, 0, n)
+	return make([]T, 0, roomFor(n))
+}
+
+// roomFor is n rounded up to a power of two: room to grow into, and a size
+// that rounds to itself, so reading it back as the next high-water mark
+// asks for nothing more.
+func roomFor(n int) int {
+	return 1 << bits.Len(uint(n-1)) //nolint:gosec // n is at least one here.
 }
 
 // evenScratch grows every band's scratch, and its list in the band index, to
@@ -90,9 +101,12 @@ func reserve[T any](s []T, n int) []T {
 // workers, that was some seventy allocations an orbit after the first,
 // every one of them a band catching up with a size another band had already
 // reached. Evening the bands after each replay turns that into one round of
-// growth each time the largest band itself has to grow. It costs a pass
-// over the bands' capacities per replay and allocates nothing once they are
-// even.
+// growth each time the largest band passes a power of two. Measured on a
+// 2560x1440 orbit at four workers, allocations stopped after the third
+// orbit of different angles, where without it they went on at a few an
+// orbit. It
+// costs a pass over the bands' capacities per replay, nothing once they are
+// even, and memory: every band holds the largest band's scratch.
 func (r *Recorder) evenScratch() {
 	var (
 		want                      scratchSize
