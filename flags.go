@@ -212,6 +212,10 @@ type config struct {
 	// cpus is the --cpus set, empty to leave the threads where they are.
 	cpus affinity.Set
 
+	// drawWorkers is how many goroutines draw each frame, already checked
+	// against its range.
+	drawWorkers int
+
 	// battery is the power-supply file to read instead of looking one up. It
 	// is empty for the normal case, which is autodiscovery, and for --battery
 	// off, which noBattery says apart.
@@ -312,6 +316,7 @@ type rawFlags struct {
 	orbit       string
 	fps         int
 	frames      int
+	drawWorkers int
 	testPattern bool
 	demo        bool
 	demoSector  bool
@@ -410,6 +415,7 @@ func bind(set *flag.FlagSet) *rawFlags {
 		"which view the radar starts on: scope, 3d, minimal or minimal3d. v cycles them while it runs")
 	bindCamera(set, raw)
 	bindCPUs(set, &raw.cpus)
+	bindDrawWorkers(set, &raw.drawWorkers)
 	set.StringVar(&raw.battery, "battery", "",
 		"power-supply uevent file to read the battery from, or off for no indicator; empty finds one, Linux only")
 	set.BoolVar(&raw.demo, "demo", false,
@@ -661,8 +667,8 @@ func (raw rawFlags) camera() (radar.Settings, error) {
 	}, nil
 }
 
-// limits range-checks the three numeric flags, which are the only ones that
-// are a number rather than a name.
+// limits range-checks the flags that are a number rather than a name, and
+// the two that name a file.
 func (raw rawFlags) limits() error {
 	if raw.fb == "" {
 		return errEmptyFB
@@ -674,6 +680,10 @@ func (raw rawFlags) limits() error {
 
 	if raw.frames < minFrames || raw.frames > maxFrames {
 		return fmt.Errorf("%w: got %d, want %d to %d", errFrames, raw.frames, minFrames, maxFrames)
+	}
+
+	if err := checkDrawWorkers(raw.drawWorkers); err != nil {
+		return err
 	}
 
 	if err := checkBattery(raw.battery); err != nil {
@@ -740,6 +750,7 @@ func (raw rawFlags) validated() (config, error) {
 		autoRotate:  show.autoRotate,
 		fps:         raw.fps,
 		frames:      raw.frames,
+		drawWorkers: raw.drawWorkers,
 		testPattern: raw.testPattern,
 		pngPath:     raw.png,
 		size:        show.size,

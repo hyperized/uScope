@@ -204,7 +204,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// screen and an unparseable stream in a pipe.
 	err = app.Run(ctx, settings, stdout,
 		app.WithStderr(stderr), app.WithSource(src), withBattery,
-		app.WithShore(coast), app.WithRunways(strips))
+		app.WithShore(coast), app.WithRunways(strips), app.WithDrawWorkers(cfg.drawWorkers))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, explain(err, cfg))
 

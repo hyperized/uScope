@@ -231,6 +231,10 @@ func Run(ctx context.Context, cfg Config, stdout io.Writer, opts ...Option) erro
 		return err
 	}
 
+	// A scene drawing on more than one goroutine keeps a crew of them, and
+	// this is where the scenes stop being used.
+	defer closeScenes(scenes)
+
 	applyTheme(scenes, cfg.Look, cfg.Theme)
 	applySettings(scenes, cfg.Radar)
 
@@ -244,6 +248,21 @@ func Run(ctx context.Context, cfg Config, stdout io.Writer, opts ...Option) erro
 	}
 
 	return run.renderBackend(ctx, cfg, scenes, active, stdout)
+}
+
+// closer is the optional part of the scene contract for a scene that holds
+// goroutines or other things to let go of when the run ends.
+type closer interface {
+	Close()
+}
+
+// closeScenes closes every scene that has something to close.
+func closeScenes(scenes []Drawer) {
+	for _, scene := range scenes {
+		if done, ok := scene.(closer); ok {
+			done.Close()
+		}
+	}
 }
 
 // scene is the one currently on screen.

@@ -100,6 +100,15 @@ On a big.LITTLE board the scheduler may put the render loop on a small core
 that is too slow for it. `--cpus 4-7` pins the process to the listed CPUs so
 it stays on the big ones. It is Linux only.
 
+If one core cannot draw a frame in time, `--draw-workers 2` (up to 16) splits
+each frame into horizontal bands and paints them on that many cores at once.
+The picture is exactly the same, byte for byte. Each frame takes less time,
+and the frames together take a little more CPU than before, so give it cores
+nothing else needs. It pays on large, heavy frames: a 2560x1440 3D view gets
+faster, while a light frame at the panel's own size can get slower, because
+splitting the work up costs more than the work. The default is 1, which draws
+on one core the way it always has.
+
 ### Over ssh
 
 From a Kitty-protocol terminal on your desk, into the uConsole:
@@ -514,6 +523,7 @@ between the arrows and the brackets.
 | `--rotate` | `auto` | read fbcon's rotation, or force `0` to `3` |
 | `--battery` | | a `power_supply` uevent file to read the battery from, or `off` for no indicator; empty finds one, Linux only |
 | `--cpus` | | pin the process to these CPUs at start, as a list such as `4-7` or `0,2,4-7`; Linux only. A list the kernel will not keep in full stops the run instead of carrying on unpinned. Empty leaves it to the scheduler |
+| `--draw-workers` | `1` | draw each frame on this many cores, 1 to 16. The picture is identical; frames take less time and a little more CPU in all |
 | `--fps` | `30` | frames per second, 1 to 120 |
 | `--frames` | `0` | stop after this many frames, up to 1000; `0` runs until you quit |
 | `--png` | | render one frame to this file and exit |
