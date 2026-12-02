@@ -124,7 +124,9 @@ const defaultWorkers = 4
 
 // WithWorkers sets how many goroutines replay a frame, the caller's
 // included. A count under one leaves the default, which is the smaller of
-// four and GOMAXPROCS.
+// four and GOMAXPROCS. Whatever is asked, NewRecorder starts no more than
+// GOMAXPROCS: a worker without a processor of its own adds nothing to the
+// replay and takes turns from the ones that have one.
 func WithWorkers(n int) RecorderOption {
 	return func(r *Recorder) {
 		if n >= 1 {
@@ -168,6 +170,8 @@ func NewRecorder(opts ...RecorderOption) *Recorder {
 		opt(rec)
 	}
 
+	rec.workers = min(rec.workers, runtime.GOMAXPROCS(0))
+
 	if rec.workers > 1 {
 		rec.team = crew.New(rec.workers-1, crew.WithSpin(rec.spin))
 	}
@@ -186,7 +190,8 @@ func (r *Recorder) Close() {
 	}
 }
 
-// Workers is how many goroutines replay a frame, the caller's included.
+// Workers is how many goroutines replay a frame, the caller's included: what
+// WithWorkers asked for, held to GOMAXPROCS when the recorder was made.
 func (r *Recorder) Workers() int { return r.workers }
 
 // Stats is what the last frame between Begin and End recorded.

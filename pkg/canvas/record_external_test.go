@@ -274,8 +274,8 @@ func TestRecorderStats(t *testing.T) {
 		t.Error("IndexBytes = 0 for a frame with two commands")
 	}
 
-	if rec.Workers() != 2 {
-		t.Errorf("Workers() = %d, want 2", rec.Workers())
+	if want := min(2, runtime.GOMAXPROCS(0)); rec.Workers() != want {
+		t.Errorf("Workers() = %d, want %d", rec.Workers(), want)
 	}
 }
 

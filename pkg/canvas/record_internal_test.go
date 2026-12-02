@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"runtime"
 	"testing"
 	"time"
 
@@ -62,8 +63,15 @@ func TestRecorderOptionsKeepDefaults(t *testing.T) {
 	set := NewRecorder(WithWorkers(3), WithBands(9), WithSpin(time.Millisecond))
 	defer set.Close()
 
-	if set.bands != 9 || set.spin != time.Millisecond || set.workers != 3 {
-		t.Errorf("bands %d, spin %v, workers %d: want 9, 1ms and 3", set.bands, set.spin, set.workers)
+	if want := min(3, runtime.GOMAXPROCS(0)); set.bands != 9 || set.spin != time.Millisecond || set.workers != want {
+		t.Errorf("bands %d, spin %v, workers %d: want 9, 1ms and %d", set.bands, set.spin, set.workers, want)
+	}
+
+	many := NewRecorder(WithWorkers(runtime.GOMAXPROCS(0) + 5))
+	defer many.Close()
+
+	if procs := runtime.GOMAXPROCS(0); many.Workers() != procs {
+		t.Errorf("WithWorkers(GOMAXPROCS+5) started %d workers, want GOMAXPROCS, %d", many.Workers(), procs)
 	}
 }
 
