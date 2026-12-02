@@ -216,11 +216,24 @@ func TestDrawWorkersCloseStopsCrew(t *testing.T) {
 	scene.Close()
 	scene.Close()
 
-	if got := runtime.NumGoroutine(); got > before {
+	if got := goroutinesAfter(before); got > before {
 		t.Errorf("%d goroutines after Close, %d before the scene", got, before)
 	}
 
 	orbitHashes(t, scene, workerSizes[1], 1)
+}
+
+// goroutinesAfter waits up to a second for the process to be back to at
+// most want goroutines and returns how many it has. Close returns once each
+// helper has run its last line, which can be a moment before the runtime
+// stops counting it.
+func goroutinesAfter(want int) int {
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > want && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	return runtime.NumGoroutine()
 }
 
 // TestDrawWorkersOneIsSerial holds one worker, and a count the option
