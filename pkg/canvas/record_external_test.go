@@ -30,36 +30,38 @@ var (
 //nolint:gochecknoglobals // a test constant that is a struct.
 var recordSize = image.Pt(211, 157)
 
-// TestRecorderMatchesSerial draws each primitive with random arguments
-// without a recorder, and again recorded and replayed, and wants the same
-// bytes at every worker and band count. The calls go through the picture, its
+// TestRecorderMatchesSerial draws each primitive on its own with random
+// arguments without a recorder, and again recorded and replayed on four
+// workers, and wants the same bytes. The calls go through the picture, its
 // two windows and a band of it, so recorded commands carry windows and
-// frames of every kind.
+// frames of every kind. Seven bands leave the rows unevenly split, and 500
+// is more bands than rows. The other worker and band counts are covered by
+// TestRecorderMixedWithBarriers, whose frames hold every primitive.
 func TestRecorderMatchesSerial(t *testing.T) {
 	t.Parallel()
 
-	for _, workers := range recorderWorkers {
-		for _, bands := range recorderBands {
-			t.Run(fmt.Sprintf("workers%d/bands%d", workers, bands), func(t *testing.T) {
-				t.Parallel()
+	for _, name := range slices.Sorted(maps.Keys(bandShapers)) {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-				rec := canvas.NewRecorder(canvas.WithWorkers(workers), canvas.WithBands(bands))
-				defer rec.Close()
+			for _, bands := range []int{7, 500} {
+				rec := canvas.NewRecorder(canvas.WithWorkers(4), canvas.WithBands(bands))
 
-				for _, name := range slices.Sorted(maps.Keys(bandShapers)) {
-					for seed := range uint64(2) {
-						calls := aimCalls(seed, func(*rand.Rand) shaper { return bandShapers[name] })
-						checkRecorded(t, rec, calls, seed, name)
-					}
+				for seed := range uint64(3) {
+					calls := aimCalls(seed, func(*rand.Rand) shaper { return bandShapers[name] })
+					checkRecorded(t, rec, calls, seed, fmt.Sprintf("%s at %d bands", name, bands))
 				}
-			})
-		}
+
+				rec.Close()
+			}
+		})
 	}
 }
 
-// TestRecorderMixedWithBarriers mixes every primitive with barriers that
-// write through Image, which is what a caller painting pixels itself does,
-// and wants the serial bytes.
+// TestRecorderMixedWithBarriers draws frames that hold every primitive, in
+// turn, with a barrier that writes through Image after every eleventh call,
+// which is what a caller painting pixels itself does, and wants the serial
+// bytes at every worker and band count.
 func TestRecorderMixedWithBarriers(t *testing.T) {
 	t.Parallel()
 
@@ -74,12 +76,14 @@ func TestRecorderMixedWithBarriers(t *testing.T) {
 				defer rec.Close()
 
 				for seed := range uint64(4) {
-					calls := aimCalls(seed, func(rng *rand.Rand) shaper {
-						if rng.IntN(12) == 0 {
+					turn := 0
+					calls := aimCalls(seed, func(*rand.Rand) shaper {
+						turn++
+						if turn%12 == 0 {
 							return barrierShaper
 						}
 
-						return bandShapers[names[rng.IntN(len(names))]]
+						return bandShapers[names[turn%len(names)]]
 					})
 					checkRecorded(t, rec, calls, seed, "mixed")
 				}
@@ -276,8 +280,9 @@ func TestRecorderStats(t *testing.T) {
 }
 
 // TestRecorderAllocatesNothing records and replays the same frame again and
-// again and wants no allocation once the list and arenas have grown, which
-// takes one frame; two are drawn before measuring.
+// again and wants no allocation once everything has grown: the list, the
+// arenas and each band's fill scratch, all grown by the first frame. Two
+// frames are drawn before measuring.
 //
 //nolint:paralleltest // AllocsPerRun refuses to run inside a parallel test.
 func TestRecorderAllocatesNothing(t *testing.T) {
