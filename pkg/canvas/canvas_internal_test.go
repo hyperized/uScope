@@ -130,7 +130,7 @@ func TestOctants(t *testing.T) {
 func TestCanvasClearEmptyPix(t *testing.T) {
 	t.Parallel()
 
-	canv := Canvas{img: image.NewRGBA(image.Rect(0, 0, 0, 0))}
+	canv := Canvas{img: image.NewRGBA(image.Rect(0, 0, 0, 0)), link: &link{}}
 
 	canv.Clear(Red)
 

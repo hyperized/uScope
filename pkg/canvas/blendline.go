@@ -18,6 +18,12 @@ import (
 //
 //nolint:varnamelen // x0, y0, x1, y1 is how Line spells the same four values.
 func (c *Canvas) BlendLineAA(x0, y0, x1, y1 float64, width int, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.lineAA(c, opBlendLineAA, [4]float64{x0, y0, x1, y1}, width, col, alpha)
+
+		return
+	}
+
 	if alpha <= 0 || invalidCoordinate(x0) || invalidCoordinate(y0) || invalidCoordinate(x1) || invalidCoordinate(y1) {
 		return
 	}

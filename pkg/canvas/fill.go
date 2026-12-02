@@ -52,6 +52,12 @@ type polyEdge struct {
 // two goroutines filling the same canvas would tread on each other's edge
 // list, not just on each other's pixels.
 func (c *Canvas) FillPolygon(rings [][]image.Point, clip image.Rectangle, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.polygon(c, opFillPolygon, rings, clip, col, 1)
+
+		return
+	}
+
 	c.fill(rings, clip, col, 1)
 }
 
@@ -71,6 +77,12 @@ func (c *Canvas) FillPolygon(rings [][]image.Point, clip image.Rectangle, col co
 // a large shape. Like FillPolygon it allocates nothing once the scratch
 // buffers have grown.
 func (c *Canvas) BlendPolygon(rings [][]image.Point, clip image.Rectangle, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.polygon(c, opBlendPolygon, rings, clip, col, alpha)
+
+		return
+	}
+
 	if math.IsNaN(alpha) || alpha <= 0 {
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hyperized/uScope/pkg/canvas"
@@ -167,6 +168,13 @@ var bandShapers = map[string]shaper{
 
 		return func(c *canvas.Canvas) { c.ClearRows(rows, rest) }
 	},
+	"PaintRows": func(rng *rand.Rand, target image.Rectangle) call {
+		painter := &rowMixer{key: someByte(rng)}
+		top := target.Min.Y - reach + rng.IntN(target.Dy()+2*reach)
+		bottom := top + rng.IntN(target.Dy())
+
+		return func(c *canvas.Canvas) { c.PaintRows(painter, top, bottom) }
+	},
 	"ClearRowsExcept": func(rng *rand.Rand, target image.Rectangle) call {
 		rows, rest := someRows(rng, target), someColour(rng)
 
@@ -177,6 +185,32 @@ var bandShapers = map[string]shaper{
 
 		return func(c *canvas.Canvas) { c.ClearRowsExcept(rows, rest, skip) }
 	},
+}
+
+// rowMixer is the test RowPainter: it mixes every pixel of its rows with
+// what is already there and with the pixel's own coordinates, so a row
+// painted twice, or out of order, or by the wrong band, comes out wrong.
+// It notes any call that breaks RowPainter's promise about its rows.
+type rowMixer struct {
+	key    uint8
+	broken atomic.Bool
+}
+
+func (m *rowMixer) PaintRows(dst *image.RGBA, top, bottom int) {
+	if top < dst.Rect.Min.Y || bottom > dst.Rect.Max.Y || top >= bottom {
+		m.broken.Store(true)
+
+		return
+	}
+
+	for y := top; y < bottom; y++ {
+		for x := dst.Rect.Min.X; x < dst.Rect.Max.X; x++ {
+			pix := dst.Pix[dst.PixOffset(x, y):][:4]
+			pix[0] = pix[0]*3 + m.key + uint8(x) //nolint:gosec // wraps on purpose.
+			pix[1] ^= m.key + uint8(y)           //nolint:gosec // wraps on purpose.
+			pix[2] = pix[2]/2 + pix[0]/2
+		}
+	}
 }
 
 // reach is how far past its target a random coordinate may fall, so that

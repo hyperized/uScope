@@ -11,6 +11,21 @@
 // filling one canvas would corrupt each other's geometry rather than merely
 // race on pixels. What can be drawn at once is several bands of one picture
 // that share no row, each from Band and so each with its own scratch.
+//
+// A Recorder is how a frame gets drawn that way without its drawing code
+// knowing. Between Begin and End the drawing goroutine records instead of
+// painting, and the bands are painted on the recorder's crew at each
+// replay. The rules that keep that byte for byte the serial picture:
+//
+//   - Draw only from the goroutine that called Begin, and touch the pixels
+//     only through Image, which replays what is pending first. Whatever was
+//     written through Image must be done before the next primitive call.
+//   - Every primitive here paints a pixel from its arguments, its window
+//     and that pixel's own row, and reads nothing from any other row. A
+//     primitive added later that reads rows other than the one it paints,
+//     such as a blur, cannot be recorded: it has to replay what is pending
+//     and run on the caller, the way Image does.
+//   - A RowPainter runs on the crew, so it keeps to RowPainter's contract.
 package canvas
 
 import (
@@ -52,6 +67,10 @@ var (
 // Canvas is a fixed-size RGBA drawing surface anchored at the origin.
 type Canvas struct {
 	img *image.RGBA
+
+	// link is shared by a canvas and every Sub and Band cut from it, and
+	// holds the recorder when one is attached; see Recorder.
+	link *link
 
 	// frame is the rectangle shapes are laid out against, which on a canvas
 	// from Band is its parent's rather than its own. A polygon's edges start
@@ -97,7 +116,7 @@ func New(width, height int) (*Canvas, error) {
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 
-	return &Canvas{img: img, frame: img.Rect}, nil
+	return &Canvas{img: img, link: &link{root: img}, frame: img.Rect}, nil
 }
 
 // Bounds returns the drawable rectangle.
@@ -135,7 +154,9 @@ func (c *Canvas) Sub(box image.Rectangle) (*Canvas, bool) {
 	// The type assertion cannot fail: SubImage on an *image.RGBA returns an
 	// *image.RGBA, and the empty case above is the only other thing it can
 	// return.
-	return &Canvas{img: c.img.SubImage(area).(*image.RGBA), frame: area}, true //nolint:forcetypeassert // see above.
+	sub := c.img.SubImage(area).(*image.RGBA) //nolint:forcetypeassert,revive // see above.
+
+	return &Canvas{img: sub, link: c.link, frame: area}, true
 }
 
 // Band returns a canvas over the rows from top up to bottom of this one that
@@ -167,13 +188,19 @@ func (c *Canvas) Band(top, bottom int) (*Canvas, bool) {
 	}
 
 	// The same assertion as Sub's, safe for the same reason.
-	return &Canvas{img: c.img.SubImage(rows).(*image.RGBA), frame: c.frame}, true //nolint:forcetypeassert // see Sub.
+	sub := c.img.SubImage(rows).(*image.RGBA) //nolint:forcetypeassert,revive // see Sub.
+
+	return &Canvas{img: sub, link: c.link, frame: c.frame}, true
 }
 
 // Image returns the backing image. It aliases the canvas rather than copying
 // it, because the blitter reads this every frame and a copy per frame is the
 // one allocation the render path cannot afford.
 func (c *Canvas) Image() *image.RGBA {
+	if r := c.link.rec; r != nil {
+		r.barrier()
+	}
+
 	return c.img
 }
 
@@ -187,6 +214,12 @@ func (c *Canvas) Image() *image.RGBA {
 // one from Sub the stride belongs to the parent, and filling by stride would
 // paint across the whole parent row instead of the window.
 func (c *Canvas) Clear(col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.clear(c, col)
+
+		return
+	}
+
 	rect := c.img.Rect
 	if rect.Empty() {
 		return
@@ -211,6 +244,12 @@ func (c *Canvas) Clear(col color.RGBA) {
 //
 //nolint:varnamelen // x, y is the pixel-addressing idiom; this is the hot path.
 func (c *Canvas) Set(x, y int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.set(c, x, y, col)
+
+		return
+	}
+
 	rect := c.img.Rect
 	if x < rect.Min.X || x >= rect.Max.X || y < rect.Min.Y || y >= rect.Max.Y {
 		return
@@ -223,6 +262,12 @@ func (c *Canvas) Set(x, y int, col color.RGBA) {
 
 // FillRect fills a rectangle, clipped to the canvas.
 func (c *Canvas) FillRect(rect image.Rectangle, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.fillRect(c, opFillRect, rect, col, 1)
+
+		return
+	}
+
 	area := rect.Intersect(c.img.Rect)
 	if area.Empty() {
 		return
@@ -246,6 +291,12 @@ func (c *Canvas) FillRect(rect image.Rectangle, col color.RGBA) {
 //
 //nolint:varnamelen // x0, y0, x1, y1 is how Bresenham is written everywhere.
 func (c *Canvas) Line(x0, y0, x1, y1 int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.line(c, opLine, x0, y0, x1, y1, 1, col)
+
+		return
+	}
+
 	dx, dy := abs(x1-x0), -abs(y1-y0)
 	sx, sy := step(x0, x1), step(y0, y1)
 	err := dx + dy
@@ -274,6 +325,12 @@ func (c *Canvas) Line(x0, y0, x1, y1 int, col color.RGBA) {
 // Circle draws a one-pixel outline with the midpoint algorithm. A negative
 // radius draws nothing; a zero radius draws the centre pixel.
 func (c *Canvas) Circle(centerX, centerY, radius int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opCircle, centerX, centerY, radius, 1, col)
+
+		return
+	}
+
 	if radius < 0 {
 		return
 	}
@@ -303,6 +360,12 @@ func (c *Canvas) Circle(centerX, centerY, radius int, col color.RGBA) {
 // test: the operand is an exact integer well under 2^53, so the result is
 // exact, and it costs one sqrt per row instead of one compare per pixel.
 func (c *Canvas) FillCircle(centerX, centerY, radius int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opFillCircle, centerX, centerY, radius, 1, col)
+
+		return
+	}
+
 	if radius < 0 {
 		return
 	}
@@ -321,6 +384,12 @@ func (c *Canvas) FillCircle(centerX, centerY, radius int, col color.RGBA) {
 // nothing, the same contract BlendPolygon keeps. The mix is the fixed-point
 // one BlendPolygon uses, so a channel can land one step from Blend's.
 func (c *Canvas) BlendCircle(centerX, centerY, radius int, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opBlendCircle, centerX, centerY, radius, 1, col, floatWord(alpha))
+
+		return
+	}
+
 	if math.IsNaN(alpha) || alpha <= 0 || radius < 0 {
 		return
 	}
@@ -341,6 +410,12 @@ func (c *Canvas) BlendCircle(centerX, centerY, radius int, col color.RGBA, alpha
 // means what it does for BlendCircle: one or more is FillRect byte for byte,
 // and NaN, zero or negative draws nothing.
 func (c *Canvas) BlendRect(rect image.Rectangle, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.fillRect(c, opBlendRect, rect, col, alpha)
+
+		return
+	}
+
 	if math.IsNaN(alpha) || alpha <= 0 {
 		return
 	}
