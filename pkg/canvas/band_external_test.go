@@ -126,7 +126,13 @@ var bandShapers = map[string]shaper{
 		return func(c *canvas.Canvas) { c.StrokeDashedCircle(at.X, at.Y, radius, dash, gap, width, col) }
 	},
 	"FillTriangle": func(rng *rand.Rand, target image.Rectangle) call {
-		a, b, d, col := somePoint(rng, target), somePoint(rng, target), somePoint(rng, target), someColour(rng)
+		// FillTriangle tests every pixel of its box against three edges, so
+		// a triangle the size of the picture costs the picture's area on
+		// every band. Triangles within a 60-pixel box around a random point
+		// still cross band edges and the picture's edges.
+		near := image.Rectangle{Min: somePoint(rng, target)}
+		near.Max = near.Min.Add(image.Pt(60, 60))
+		a, b, d, col := somePoint(rng, near), somePoint(rng, near), somePoint(rng, near), someColour(rng)
 
 		return func(c *canvas.Canvas) { c.FillTriangle(a.X, a.Y, b.X, b.Y, d.X, d.Y, col) }
 	},
@@ -303,13 +309,38 @@ func noise(t *testing.T, size image.Point, seed uint64) *canvas.Canvas {
 		t.Fatalf("New: %v", err)
 	}
 
-	rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // test noise, not a secret.
-	for index := range canv.Image().Pix {
-		canv.Image().Pix[index] = someByte(rng)
+	// Made once for each size and seed and copied after: under the race
+	// detector, filling a picture a byte at a time was a large part of the
+	// tests that make hundreds of these.
+	key := noiseKey{size: size, seed: seed}
+
+	pix, ok := noises.Load(key)
+	if !ok {
+		fresh := make([]byte, len(canv.Image().Pix))
+		rng := rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // test noise, not a secret.
+
+		for index := range fresh {
+			fresh[index] = someByte(rng)
+		}
+
+		pix, _ = noises.LoadOrStore(key, fresh)
 	}
+
+	copy(canv.Image().Pix, pix.([]byte)) //nolint:forcetypeassert // only []byte is stored.
 
 	return canv
 }
+
+// noiseKey picks one noise picture.
+type noiseKey struct {
+	size image.Point
+	seed uint64
+}
+
+// noises holds noise's bytes by size and seed.
+//
+//nolint:gochecknoglobals // a cache shared by parallel tests.
+var noises sync.Map
 
 // targetBoxes are what the calls are drawn through: the canvas itself, a
 // window inside it, and a window hanging off its top left. A zero box means
@@ -352,7 +383,7 @@ func TestBandDrawsTheSameBytes(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%dx%d/band%d", name, size.X, size.Y, height), func(t *testing.T) {
 					t.Parallel()
 
-					for seed := range uint64(4) {
+					for seed := range uint64(bandSeeds) {
 						checkBands(t, bandShapers[name], size, height, seed)
 					}
 				})
@@ -362,21 +393,35 @@ func TestBandDrawsTheSameBytes(t *testing.T) {
 }
 
 // bandHeights is the band heights a picture of size is cut into: one, three,
-// seven, 45 and one short of the whole. The widest picture skips one and
-// three, which cut it into 143 and 48 bands and cost most of the package's
-// time under the race detector with coverage on; the two narrower pictures
-// still take every height, and the wide one is there for the long bands.
+// seven, 45 and one short of the whole.
+//
+// A line or a ring walks its whole length on every band, whatever part of
+// it the band holds, so a picture cut into bands of one row costs its
+// height in passes over every call. Under the race detector with coverage
+// on that was most of the package's time. So only the smallest picture is
+// cut into single rows, the middle one starts at three, and the widest at
+// seven; every height is still drawn, and each picture keeps the long bands
+// it is there for.
 func bandHeights(size image.Point) []int {
-	if size.X > wideBand {
+	switch {
+	case size.X > wideBand:
 		return []int{7, 45, size.Y - 1}
+	case size.X > narrowBand:
+		return []int{3, 7, 45, size.Y - 1}
+	default:
+		return []int{1, 3, 7, 45, size.Y - 1}
 	}
-
-	return []int{1, 3, 7, 45, size.Y - 1}
 }
 
-// wideBand is the widest picture bandHeights cuts into bands of every
-// height.
-const wideBand = 200
+// The widths at which bandHeights stops cutting single rows, and rows of
+// three.
+const (
+	narrowBand = 50
+	wideBand   = 200
+)
+
+// bandSeeds is how many seeds of random calls each case draws.
+const bandSeeds = 2
 
 // bandCalls is how many calls each target gets per seed.
 const bandCalls = 40
