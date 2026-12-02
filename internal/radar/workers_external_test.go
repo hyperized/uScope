@@ -296,14 +296,21 @@ func BenchmarkDrawWorkers(b *testing.B) {
 	}
 }
 
-// benchDrawWorkers times scene's frames, each step further on, after an
-// orbit's warm-up when the camera moves.
+// benchDrawWorkers times scene's frames, each step further on. When the
+// camera moves, a whole orbit in two-second steps comes first: the bands'
+// scratch grows to the largest fill the orbit shows, and a benchmark that
+// started on a cold scene would count that growth as allocations a frame.
 func benchDrawWorkers(b *testing.B, scene *radar.Scene, canv *canvas.Canvas, step time.Duration) {
 	b.Helper()
 
+	warm := time.Duration(0)
+	if step > 0 {
+		warm = orbitStep
+	}
+
 	elapsed := time.Duration(0)
 	for range orbitFrames {
-		elapsed += step
+		elapsed += warm
 		scene.Draw(canv, elapsed)
 	}
 
@@ -327,3 +334,55 @@ func benchDrawWorkers(b *testing.B, scene *radar.Scene, canv *canvas.Canvas, ste
 	b.ReportMetric(float64(scene.BandStats().Commands), "commands")
 	b.ReportMetric(float64(max(scene.BandStats().Flushes-1, 0)), "barriers")
 }
+
+// TestDrawWorkersAllocateNothingOverALongOrbit is the guard for what a
+// four-worker run on a four-core board showed: one allocation a frame on
+// average for the first minutes of a run, each a band growing its fill
+// scratch to a size another band had already needed. The bands now grow
+// together, to a power of two, and the growth dies out.
+//
+// The camera goes round twice at two different steps to warm up, then a
+// third time at a step of its own, so every frame of that orbit stands at
+// an angle never drawn before. Averaged over the orbit, as the board's
+// benchmark averages, that has to come to less than one allocation a frame,
+// which is zero in AllocsPerRun's count. A single allocation in a whole
+// orbit can still happen and is allowed: now and then the Go scheduler
+// starts a thread for a processor a parked helper has just left, and a new
+// thread costs the runtime a small allocation of its own. GOMAXPROCS is
+// four, as on the board, and the odd size keeps it quick.
+//
+//nolint:paralleltest // AllocsPerRun, and it sets GOMAXPROCS.
+func TestDrawWorkersAllocateNothingOverALongOrbit(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+
+	scene := workerScene(t, radar.View3D, theme.Night, radar.WithDrawWorkers(4))
+	defer scene.Close()
+
+	canv, err := canvas.New(workerSizes[1].X, workerSizes[1].Y)
+	if err != nil {
+		t.Fatalf("canvas.New: %v", err)
+	}
+
+	elapsed := time.Duration(0)
+	step := orbitStep
+	frame := func() {
+		elapsed += step
+		scene.Draw(canv, elapsed)
+	}
+
+	for _, warm := range []time.Duration{orbitStep, 207 * time.Millisecond} {
+		step = warm
+		for range orbitPeriod / warm {
+			frame()
+		}
+	}
+
+	step = 214 * time.Millisecond
+
+	if got := testing.AllocsPerRun(int(orbitPeriod/step), frame); got != 0 {
+		t.Errorf("an orbit at new angles allocated %.1f times a frame, want 0", got)
+	}
+}
+
+// orbitPeriod is the camera's orbit, two minutes.
+const orbitPeriod = 2 * time.Minute
