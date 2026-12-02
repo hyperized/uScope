@@ -246,6 +246,7 @@ func (r *Recorder) flush() {
 	}
 
 	r.reset()
+	r.evenScratch()
 	r.frame.Replay += time.Since(start)
 }
 
