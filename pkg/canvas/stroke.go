@@ -36,6 +36,12 @@ import (
 //
 //nolint:varnamelen // x0, y0, x1, y1 is how Line spells the same four values.
 func (c *Canvas) StrokeLineAA(x0, y0, x1, y1 float64, width int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.lineAA(c, opStrokeLineAA, [4]float64{x0, y0, x1, y1}, width, col, 1)
+
+		return
+	}
+
 	if width <= 1 {
 		c.LineAA(x0, y0, x1, y1, col)
 
@@ -222,6 +228,13 @@ func (c *Canvas) coverBand(lanes *lanes, major int, top, height float64, ink *in
 // at its outer edge: sampled at its own radius, the outermost pixels would be
 // further apart than the samples are and the dashes would come out speckled.
 func (c *Canvas) StrokeDashedCircle(centerX, centerY, radius, dash, gap, width int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opStrokeDashedCircle, centerX, centerY, radius, width, col,
+			intWord(dash), intWord(gap), intWord(width))
+
+		return
+	}
+
 	if width <= 1 {
 		c.DashedCircle(centerX, centerY, radius, dash, gap, col)
 
@@ -269,6 +282,12 @@ func (c *Canvas) StrokeDashedCircle(centerX, centerY, radius, dash, gap, width i
 //
 // A negative radius draws nothing, as it does for Circle.
 func (c *Canvas) StrokeCircle(centerX, centerY, radius, width int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opStrokeCircle, centerX, centerY, radius, width, col, intWord(width))
+
+		return
+	}
+
 	if width <= 1 {
 		c.Circle(centerX, centerY, radius, col)
 
@@ -344,6 +363,12 @@ func annulusExtent(dy, inner, outer float64) (int, int, bool) {
 // It is four filled bands rather than four thick lines, because the bands are
 // exactly the pixels wanted and FillRect writes them a row at a time.
 func (c *Canvas) StrokeRect(rect image.Rectangle, width int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.outline(c, opStrokeRect, rect, width, col)
+
+		return
+	}
+
 	if width <= 1 {
 		c.Rect(rect, col)
 
@@ -379,6 +404,12 @@ func (c *Canvas) StrokeRect(rect image.Rectangle, width int, col color.RGBA) {
 //
 //nolint:varnamelen // x0, y0, x1, y1 is how Bresenham is written everywhere.
 func (c *Canvas) StrokeLine(x0, y0, x1, y1, width int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.line(c, opStrokeLine, x0, y0, x1, y1, width, col)
+
+		return
+	}
+
 	if width <= 1 {
 		c.Line(x0, y0, x1, y1, col)
 

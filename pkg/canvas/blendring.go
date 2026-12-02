@@ -16,6 +16,12 @@ import (
 // beads around the ring. Pixels off the canvas are skipped, as they are for
 // every other shape.
 func (c *Canvas) BlendStrokeCircle(centerX, centerY, radius, width int, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opBlendStrokeCircle, centerX, centerY, radius, width, col, intWord(width), floatWord(alpha))
+
+		return
+	}
+
 	if math.IsNaN(alpha) || alpha <= 0 || radius < 0 {
 		return
 	}

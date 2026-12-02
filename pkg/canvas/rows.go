@@ -32,6 +32,12 @@ func (c *Canvas) ClearRows(rows []color.RGBA, rest color.RGBA) {
 // paint over every pixel of them was a whole write of the frame's lower half
 // thrown away. CoveredRows says which rows a fill will cover.
 func (c *Canvas) ClearRowsExcept(rows []color.RGBA, rest color.RGBA, skip []bool) {
+	if r := c.link.rec; r != nil {
+		r.clearRows(c, rows, rest, skip)
+
+		return
+	}
+
 	rect := c.img.Rect
 	width := rect.Dx() * bytesPerPixel
 	painted := -1
@@ -123,4 +129,43 @@ func (c *Canvas) rowCovered(area image.Rectangle) bool {
 	}
 
 	return reach >= area.Max.X
+}
+
+// RowPainter paints rows of a picture itself, for work no primitive here
+// covers, such as compositing a buffer of its own over the frame.
+//
+// PaintRows paints the rows from top up to bottom of dst, which are always
+// inside dst.Rect, across dst.Rect's columns. The contract is what lets the
+// rows be split between goroutines:
+//
+//   - It reads and writes no pixel outside those rows, and nothing outside
+//     dst.Rect's columns.
+//   - A row comes out the same however the range it belongs to was cut, so
+//     painting rows 0 to 10 and then 10 to 20 gives what 0 to 20 gives.
+//   - It may be called for different ranges at once, from different
+//     goroutines, and must be safe for that.
+//   - It does not call back into the canvas.
+type RowPainter interface {
+	PaintRows(dst *image.RGBA, top, bottom int)
+}
+
+// PaintRows has painter paint the canvas's rows from top up to bottom,
+// clipped to the canvas. Nothing is called when no row is left.
+//
+// With a recorder attached the call is recorded like any primitive and the
+// painter runs at the next replay, a band at a time, possibly on several
+// goroutines at once. Whatever it reads must stay as it is until then, and
+// the painter itself is kept until then. Pass a pointer: converting a value
+// type to the interface allocates.
+func (c *Canvas) PaintRows(painter RowPainter, top, bottom int) {
+	if r := c.link.rec; r != nil {
+		r.paintRows(c, painter, top, bottom)
+
+		return
+	}
+
+	top, bottom = max(top, c.img.Rect.Min.Y), min(bottom, c.img.Rect.Max.Y)
+	if top < bottom {
+		painter.PaintRows(c.img, top, bottom)
+	}
 }

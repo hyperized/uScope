@@ -27,6 +27,12 @@ const minCircleSamples = 8
 //
 //nolint:varnamelen // x, y is the pixel-addressing idiom; this is the hot path.
 func (c *Canvas) Blend(x, y int, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.blend(c, x, y, col, alpha)
+
+		return
+	}
+
 	rect := c.img.Rect
 	if x < rect.Min.X || x >= rect.Max.X || y < rect.Min.Y || y >= rect.Max.Y {
 		return
@@ -100,6 +106,12 @@ func invalidCoordinate(v float64) bool {
 //
 //nolint:varnamelen // x0, y0, x1, y1 is how Line spells the same four values.
 func (c *Canvas) LineAA(x0, y0, x1, y1 float64, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.lineAA(c, opLineAA, [4]float64{x0, y0, x1, y1}, 1, col, 1)
+
+		return
+	}
+
 	if invalidCoordinate(x0) || invalidCoordinate(y0) || invalidCoordinate(x1) || invalidCoordinate(y1) {
 		return
 	}
@@ -169,6 +181,12 @@ func (c *Canvas) blendLane(lanes *lanes, major, minor int, ink *inkLevels, alpha
 // A negative radius, or a dash of zero or less, draws nothing. A gap of zero
 // or less draws a solid circle instead, since there is no gap left to leave.
 func (c *Canvas) DashedCircle(centerX, centerY, radius, dash, gap int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.circle(c, opDashedCircle, centerX, centerY, radius, 1, col, intWord(dash), intWord(gap))
+
+		return
+	}
+
 	if radius < 0 || dash <= 0 {
 		return
 	}
@@ -218,6 +236,12 @@ func pointOnCircle(centerX, centerY, radius int, angle float64) (int, int) {
 //
 //nolint:varnamelen // x0, y0, x1, y1, x2, y2 name the three vertices; matches Line's convention.
 func (c *Canvas) FillTriangle(x0, y0, x1, y1, x2, y2 int, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.triangle(c, x0, y0, x1, y1, x2, y2, col)
+
+		return
+	}
+
 	box := image.Rect(
 		min(x0, x1, x2), min(y0, y1, y2),
 		max(x0, x1, x2)+1, max(y0, y1, y2)+1,
@@ -268,6 +292,12 @@ func sameSign(area, w0, w1, w2 int) bool {
 // rectangle draws nothing. Corners get drawn twice, once by each of the two
 // Line calls that meet there, which costs nothing since Set is idempotent.
 func (c *Canvas) Rect(rect image.Rectangle, col color.RGBA) {
+	if r := c.link.rec; r != nil {
+		r.outline(c, opRect, rect, 1, col)
+
+		return
+	}
+
 	if rect.Empty() {
 		return
 	}

@@ -20,6 +20,12 @@ const quadEdges = 4
 // have found, and the crossings on a row are taken in pairs the same way.
 // It allocates nothing and touches none of the canvas's scratch.
 func (c *Canvas) BlendQuad(quad [4]image.Point, clip image.Rectangle, col color.RGBA, alpha float64) {
+	if r := c.link.rec; r != nil {
+		r.quad(c, quad, clip, col, alpha)
+
+		return
+	}
+
 	if math.IsNaN(alpha) || alpha <= 0 {
 		return
 	}

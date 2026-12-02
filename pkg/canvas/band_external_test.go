@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hyperized/uScope/pkg/canvas"
@@ -167,6 +168,13 @@ var bandShapers = map[string]shaper{
 
 		return func(c *canvas.Canvas) { c.ClearRows(rows, rest) }
 	},
+	"PaintRows": func(rng *rand.Rand, target image.Rectangle) call {
+		painter := &rowMixer{key: someByte(rng)}
+		top := target.Min.Y - reach + rng.IntN(target.Dy()+2*reach)
+		bottom := top + rng.IntN(target.Dy())
+
+		return func(c *canvas.Canvas) { c.PaintRows(painter, top, bottom) }
+	},
 	"ClearRowsExcept": func(rng *rand.Rand, target image.Rectangle) call {
 		rows, rest := someRows(rng, target), someColour(rng)
 
@@ -177,6 +185,32 @@ var bandShapers = map[string]shaper{
 
 		return func(c *canvas.Canvas) { c.ClearRowsExcept(rows, rest, skip) }
 	},
+}
+
+// rowMixer is the test RowPainter: it mixes every pixel of its rows with
+// what is already there and with the pixel's own coordinates, so a row
+// painted twice, or out of order, or by the wrong band, comes out wrong.
+// It notes any call that breaks RowPainter's promise about its rows.
+type rowMixer struct {
+	key    uint8
+	broken atomic.Bool
+}
+
+func (m *rowMixer) PaintRows(dst *image.RGBA, top, bottom int) {
+	if top < dst.Rect.Min.Y || bottom > dst.Rect.Max.Y || top >= bottom {
+		m.broken.Store(true)
+
+		return
+	}
+
+	for y := top; y < bottom; y++ {
+		for x := dst.Rect.Min.X; x < dst.Rect.Max.X; x++ {
+			pix := dst.Pix[dst.PixOffset(x, y):][:4]
+			pix[0] = pix[0]*3 + m.key + uint8(x) //nolint:gosec // wraps on purpose.
+			pix[1] ^= m.key + uint8(y)           //nolint:gosec // wraps on purpose.
+			pix[2] = pix[2]/2 + pix[0]/2
+		}
+	}
 }
 
 // reach is how far past its target a random coordinate may fall, so that
@@ -314,7 +348,7 @@ func TestBandDrawsTheSameBytes(t *testing.T) {
 
 	for _, name := range slices.Sorted(maps.Keys(bandShapers)) {
 		for _, size := range []image.Point{{37, 53}, {101, 67}, {255, 143}} {
-			for _, height := range []int{1, 3, 7, 45, size.Y - 1} {
+			for _, height := range bandHeights(size) {
 				t.Run(fmt.Sprintf("%s/%dx%d/band%d", name, size.X, size.Y, height), func(t *testing.T) {
 					t.Parallel()
 
@@ -326,6 +360,23 @@ func TestBandDrawsTheSameBytes(t *testing.T) {
 		}
 	}
 }
+
+// bandHeights is the band heights a picture of size is cut into: one, three,
+// seven, 45 and one short of the whole. The widest picture skips one and
+// three, which cut it into 143 and 48 bands and cost most of the package's
+// time under the race detector with coverage on; the two narrower pictures
+// still take every height, and the wide one is there for the long bands.
+func bandHeights(size image.Point) []int {
+	if size.X > wideBand {
+		return []int{7, 45, size.Y - 1}
+	}
+
+	return []int{1, 3, 7, 45, size.Y - 1}
+}
+
+// wideBand is the widest picture bandHeights cuts into bands of every
+// height.
+const wideBand = 200
 
 // bandCalls is how many calls each target gets per seed.
 const bandCalls = 40

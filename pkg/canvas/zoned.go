@@ -56,6 +56,12 @@ type ZonedLayer struct {
 // allocates nothing once the canvas's scratch has grown to the most layers
 // and the largest of each it has been handed.
 func (c *Canvas) FillLayersZoned(layers []ZonedLayer, zones [][]image.Point, clip image.Rectangle) {
+	if r := c.link.rec; r != nil {
+		r.layers(c, layers, zones, clip)
+
+		return
+	}
+
 	area := clip.Intersect(c.img.Rect)
 	if area.Empty() {
 		return
