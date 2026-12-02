@@ -1,15 +1,16 @@
 // Package crew shares numbered pieces of work out between the goroutine that
 // asks for them and a few helper goroutines that live as long as the crew.
 //
-// The design choice worth knowing is how a helper waits. Waking a parked
-// goroutine costs a channel send, a futex and a trip through the scheduler,
-// which measured on a four-core board as a third of the CPU a frame drawn in
-// bands took. So a helper that has just finished some work keeps looking for
-// more for a short while, the spin, before it parks. Work that arrives inside
-// the spin starts at once. The price is CPU spent looking: on a machine
-// whose cores are shared, every microsecond of spin is one the neighbours do
-// not get, which is why it is bounded and why Run never waits for a helper
-// to wake up before starting on the work itself.
+// The design choice worth knowing is how a helper waits. By default it parks
+// as soon as there is nothing to take, and Run wakes it; Run never waits for
+// a helper to wake before starting on the work itself, so a slow wake costs
+// a helper's share of the work and never the caller's time. WithSpin lets a
+// helper keep looking for a while before it parks, which starts the next
+// piece of work sooner at the price of CPU spent looking. On a four-core
+// board drawing a frame in bands beside a video encoder, a 50 microsecond
+// spin measured as worth nothing either way, and on a machine with fewer
+// processors than helpers a spinning helper holds a processor that the one
+// doing the work needs, so the spin is off unless asked for.
 package crew
 
 import (
@@ -20,8 +21,8 @@ import (
 )
 
 // DefaultSpin is how long a helper keeps looking for work after it last
-// found some, unless WithSpin says otherwise.
-const DefaultSpin = 50 * time.Microsecond
+// found some, unless WithSpin says otherwise: not at all.
+const DefaultSpin = 0
 
 // MaxCount is the most pieces one Run can share out. The counter the pieces
 // are taken from shares a word with the count, sixteen bits each, and leaves
