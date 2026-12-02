@@ -23,7 +23,9 @@ func (c *Canvas) ClearRows(rows []color.RGBA, rest color.RGBA) {
 
 // ClearRowsExcept is ClearRows that leaves alone every row whose entry in
 // skip is true, counted from the canvas's first row like rows. Rows past the
-// end of skip are cleared.
+// end of skip are cleared. On a canvas from Band both are counted from the
+// parent's first row, so the slices that clear a whole picture clear each
+// band of it the same way.
 //
 // It is for a picture something opaque is about to cover edge to edge on
 // some rows, such as the ground under a sky: clearing those rows only to
@@ -36,7 +38,7 @@ func (c *Canvas) ClearRowsExcept(rows []color.RGBA, rest color.RGBA, skip []bool
 
 	//nolint:varnamelen // y is the pixel-addressing idiom used throughout this package.
 	for y := rect.Min.Y; y < rect.Max.Y; y++ {
-		index := y - rect.Min.Y
+		index := y - c.frame.Min.Y
 		if index < len(skip) && skip[index] {
 			continue
 		}
@@ -65,22 +67,23 @@ func (c *Canvas) ClearRowsExcept(rows []color.RGBA, rest color.RGBA, skip []bool
 // CoveredRows marks, for each row of the canvas, whether FillPolygon of rings
 // clipped to clip would paint every pixel of clip on that row, and returns
 // the marks, one per row from the canvas's first, in dst grown as needed.
+// On a canvas from Band the marks run from the parent's first row, as
+// ClearRowsExcept reads them, and only the band's own rows can be marked.
 //
 // It runs the fill's own sweep without painting, so its answer is the fill's
 // to the pixel: a row it marks is one the fill, or any FillLayersZoned whose
 // lowest layer is these rings, writes edge to edge. That is what makes it
 // safe to skip clearing a row it marks before such a fill.
 func (c *Canvas) CoveredRows(rings [][]image.Point, clip image.Rectangle, dst []bool) []bool {
-	rect := c.img.Rect
-	dst = slices.Grow(dst[:0], rect.Dy())[:rect.Dy()]
+	dst = slices.Grow(dst[:0], c.frame.Dy())[:c.frame.Dy()]
 	clear(dst)
 
-	area := clip.Intersect(rect)
+	area := clip.Intersect(c.img.Rect)
 	if area.Empty() {
 		return dst
 	}
 
-	c.edges = buildEdges(c.edges[:0], rings, area)
+	c.edges = buildEdges(c.edges[:0], rings, clip.Intersect(c.frame), area)
 	if len(c.edges) == 0 {
 		return dst
 	}
@@ -94,7 +97,7 @@ func (c *Canvas) CoveredRows(rings [][]image.Point, clip image.Rectangle, dst []
 		c.active = retire(c.active, y)
 		c.active, next = admit(c.active, c.edges, next, y)
 
-		dst[y-rect.Min.Y] = c.rowCovered(area)
+		dst[y-c.frame.Min.Y] = c.rowCovered(area)
 
 		advance(c.active)
 	}

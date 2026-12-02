@@ -86,7 +86,7 @@ func (c *Canvas) fill(rings [][]image.Point, clip image.Rectangle, col color.RGB
 		return
 	}
 
-	c.edges = buildEdges(c.edges[:0], rings, area)
+	c.edges = buildEdges(c.edges[:0], rings, clip.Intersect(c.frame), area)
 	if len(c.edges) == 0 {
 		return
 	}
@@ -168,19 +168,19 @@ func insertByTop(edges []polyEdge) {
 }
 
 // buildEdges turns every ring into the edges that cross a scanline inside
-// area.
-func buildEdges(dst []polyEdge, rings [][]image.Point, area image.Rectangle) []polyEdge {
+// rows, laid out against frame; see appendEdge.
+func buildEdges(dst []polyEdge, rings [][]image.Point, frame, rows image.Rectangle) []polyEdge {
 	for _, ring := range rings {
 		for index, point := range ring {
-			dst = appendEdge(dst, point, ring[(index+1)%len(ring)], area)
+			dst = appendEdge(dst, point, ring[(index+1)%len(ring)], frame, rows)
 		}
 	}
 
 	return dst
 }
 
-// appendEdge adds one edge, trimmed to the rows inside area, and drops it if
-// it crosses no scanline at all.
+// appendEdge adds one edge, trimmed to the rows inside rows, and drops it if
+// it crosses none of them.
 //
 // A horizontal edge is dropped rather than recorded. The crossing rule a
 // scanline fill needs is that an edge spanning rows covers the half-open range
@@ -188,7 +188,14 @@ func buildEdges(dst []polyEdge, rings [][]image.Point, area image.Rectangle) []p
 // a shared vertex count once instead of twice; a horizontal edge spans no rows
 // under that rule, so it has nothing to contribute and its two ends are
 // already carried by the edges either side of it.
-func appendEdge(dst []polyEdge, from, to image.Point, area image.Rectangle) []polyEdge {
+//
+// frame is where the edge's walk starts and rows the part of it that is
+// painted; rows lies inside frame, and on any canvas but a band the two are
+// the same. An edge that is already under way on rows' first row is walked
+// down to it by the same addition per row the sweep makes. Jumping there with
+// a product would round differently, and a crossing near a pixel centre would
+// then fall on the other pixel in a band than in the whole picture.
+func appendEdge(dst []polyEdge, from, to image.Point, frame, rows image.Rectangle) []polyEdge {
 	if from.Y == to.Y {
 		return dst
 	}
@@ -198,19 +205,24 @@ func appendEdge(dst []polyEdge, from, to image.Point, area image.Rectangle) []po
 		top, bottom, winding = bottom, top, -1
 	}
 
-	first := max(top.Y, area.Min.Y)
-	last := min(bottom.Y, area.Max.Y)
+	first := max(top.Y, frame.Min.Y)
+	last := min(bottom.Y, rows.Max.Y)
 
-	if first >= last {
+	if first >= last || last <= rows.Min.Y {
 		return dst
 	}
 
 	slope := float64(bottom.X-top.X) / float64(bottom.Y-top.Y)
+	start := float64(top.X) + slope*float64(first-top.Y)
+
+	for ; first < rows.Min.Y; first++ {
+		start += slope
+	}
 
 	return append(dst, polyEdge{
 		top:     first,
 		bottom:  last,
-		x:       float64(top.X) + slope*float64(first-top.Y),
+		x:       start,
 		slope:   slope,
 		winding: winding,
 	})

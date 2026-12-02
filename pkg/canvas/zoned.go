@@ -61,11 +61,12 @@ func (c *Canvas) FillLayersZoned(layers []ZonedLayer, zones [][]image.Point, cli
 		return
 	}
 
+	frame := clip.Intersect(c.frame)
 	c.sweeps = c.sweeps[:0]
 
 	for index, layer := range layers {
 		if len(layer.Inks) > 0 {
-			c.sweeps = c.prepareLayer(c.sweeps, index, layer.Rings, area)
+			c.sweeps = c.prepareLayer(c.sweeps, index, layer.Rings, frame, area)
 		}
 	}
 
@@ -73,7 +74,7 @@ func (c *Canvas) FillLayersZoned(layers []ZonedLayer, zones [][]image.Point, cli
 		return
 	}
 
-	c.zoneEdges = buildEdges(c.zoneEdges[:0], zones, area)
+	c.zoneEdges = buildEdges(c.zoneEdges[:0], zones, frame, area)
 	c.zoneEdges, c.spare = sortByTop(c.zoneEdges, c.spare, &c.tops)
 	c.sweepLayers(layers, area)
 }
@@ -101,7 +102,7 @@ type span struct{ from, to int }
 // prepareLayer appends the sweep for one layer, reusing whatever scratch the
 // slot it lands in held last time.
 func (c *Canvas) prepareLayer(
-	sweeps []layerSweep, layer int, rings [][]image.Point, area image.Rectangle,
+	sweeps []layerSweep, layer int, rings [][]image.Point, frame, area image.Rectangle,
 ) []layerSweep {
 	if len(sweeps) < cap(sweeps) {
 		sweeps = sweeps[:len(sweeps)+1]
@@ -113,7 +114,7 @@ func (c *Canvas) prepareLayer(
 
 	sweep.layer, sweep.next = layer, 0
 	sweep.active = sweep.active[:0]
-	sweep.edges = buildEdges(sweep.edges[:0], rings, area)
+	sweep.edges = buildEdges(sweep.edges[:0], rings, frame, area)
 	sweep.edges, c.spare = sortByTop(sweep.edges, c.spare, &c.tops)
 
 	return sweeps

@@ -29,11 +29,13 @@ func (c *Canvas) BlendQuad(quad [4]image.Point, clip image.Rectangle, col color.
 		return
 	}
 
+	frame := clip.Intersect(c.frame)
+
 	var store [quadEdges]polyEdge
 
 	edges := store[:0]
 	for index, point := range quad {
-		edges = appendEdge(edges, point, quad[(index+1)%quadEdges], area)
+		edges = appendEdge(edges, point, quad[(index+1)%quadEdges], frame, area)
 	}
 
 	if len(edges) == 0 {

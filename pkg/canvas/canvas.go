@@ -9,7 +9,8 @@
 // the frame to the blitter. That holds harder than it looks: FillPolygon
 // sweeps through scratch buffers kept on the canvas, so two goroutines
 // filling one canvas would corrupt each other's geometry rather than merely
-// race on pixels.
+// race on pixels. What can be drawn at once is several bands of one picture
+// that share no row, each from Band and so each with its own scratch.
 package canvas
 
 import (
@@ -52,6 +53,13 @@ var (
 type Canvas struct {
 	img *image.RGBA
 
+	// frame is the rectangle shapes are laid out against, which on a canvas
+	// from Band is its parent's rather than its own. A polygon's edges start
+	// on frame's rows whatever part of them is painted, so a band of rows
+	// lands on the same crossings as the whole picture does. Everywhere else
+	// frame is img.Rect.
+	frame image.Rectangle
+
 	// The scratch FillPolygon sweeps with. They are held here, rather than
 	// built per call, because the background layer fills a coastline's worth
 	// of rings at a time and a fresh edge list per call would be the largest
@@ -87,7 +95,9 @@ func New(width, height int) (*Canvas, error) {
 		return nil, fmt.Errorf("%w: got %dx%d", ErrSize, width, height)
 	}
 
-	return &Canvas{img: image.NewRGBA(image.Rect(0, 0, width, height))}, nil
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+
+	return &Canvas{img: img, frame: img.Rect}, nil
 }
 
 // Bounds returns the drawable rectangle.
@@ -125,7 +135,39 @@ func (c *Canvas) Sub(box image.Rectangle) (*Canvas, bool) {
 	// The type assertion cannot fail: SubImage on an *image.RGBA returns an
 	// *image.RGBA, and the empty case above is the only other thing it can
 	// return.
-	return &Canvas{img: c.img.SubImage(area).(*image.RGBA)}, true //nolint:forcetypeassert // see above.
+	return &Canvas{img: c.img.SubImage(area).(*image.RGBA), frame: area}, true //nolint:forcetypeassert // see above.
+}
+
+// Band returns a canvas over the rows from top up to bottom of this one that
+// paints exactly the bytes this canvas would paint on those rows, for every
+// primitive.
+//
+// It differs from Sub on one point. A Sub is a picture of its own, and a
+// shape drawn on it is laid out against its box: a polygon's edges start on
+// the box's first row. A band keeps its parent's layout and only limits
+// which rows are painted, so a frame cut into bands and drawn band by band,
+// in any order, comes out byte for byte the frame drawn whole. That is what
+// lets the rows of one picture be shared out between goroutines, each
+// drawing on its own band.
+//
+// Bands that share no row may be drawn on from different goroutines at the
+// same time: no primitive writes outside its canvas's rows, and each band has
+// its own fill scratch. The parent, and any band overlapping another, are
+// still one goroutine's at a time.
+//
+// The band shares its pixels with its parent and is trimmed to the parent's
+// rows. It reports false when no row is left. Like Sub, it holds a small
+// header of its own.
+func (c *Canvas) Band(top, bottom int) (*Canvas, bool) {
+	rows := c.img.Rect
+	rows.Min.Y, rows.Max.Y = max(top, rows.Min.Y), min(bottom, rows.Max.Y)
+
+	if rows.Empty() {
+		return nil, false
+	}
+
+	// The same assertion as Sub's, safe for the same reason.
+	return &Canvas{img: c.img.SubImage(rows).(*image.RGBA), frame: c.frame}, true //nolint:forcetypeassert // see Sub.
 }
 
 // Image returns the backing image. It aliases the canvas rather than copying

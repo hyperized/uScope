@@ -371,7 +371,7 @@ func TestAppendEdge(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := appendEdge(nil, testCase.from, testCase.to, testCase.area)
+			got := appendEdge(nil, testCase.from, testCase.to, testCase.area, testCase.area)
 			if len(got) != 0 {
 				t.Errorf("appendEdge(%v, %v, %v) = %v, want no edges", testCase.from, testCase.to, testCase.area, got)
 			}
@@ -387,8 +387,8 @@ func TestAppendEdgeNormalisesDirection(t *testing.T) {
 
 	area := image.Rect(0, 0, 20, 20)
 
-	topDown := appendEdge(nil, image.Pt(2, 0), image.Pt(6, 10), area)
-	bottomUp := appendEdge(nil, image.Pt(6, 10), image.Pt(2, 0), area)
+	topDown := appendEdge(nil, image.Pt(2, 0), image.Pt(6, 10), area, area)
+	bottomUp := appendEdge(nil, image.Pt(6, 10), image.Pt(2, 0), area, area)
 
 	if len(topDown) != 1 || len(bottomUp) != 1 {
 		t.Fatalf("appendEdge produced %d and %d edges, want 1 each", len(topDown), len(bottomUp))
@@ -403,6 +403,54 @@ func TestAppendEdgeNormalisesDirection(t *testing.T) {
 
 	if topDown[0] != flipped {
 		t.Errorf("top-down edge = %+v, bottom-up edge = %+v, want equal but for winding", topDown[0], bottomUp[0])
+	}
+}
+
+// TestAppendEdgeWalksDownToTheBand holds an edge cut for rows below its
+// frame's first row to the very bits the sweep reaches by stepping the
+// whole edge row by row, and to the rows the band leaves it. The slopes are
+// thirds and sevenths, which no float64 holds exactly, so a product in place
+// of the walk would show up in the last bit.
+func TestAppendEdgeWalksDownToTheBand(t *testing.T) {
+	t.Parallel()
+
+	frame := image.Rect(0, -5, 200, 400)
+
+	for _, testCase := range []struct {
+		from, to image.Point
+	}{
+		{from: image.Pt(3, -40), to: image.Pt(13, 380)},
+		{from: image.Pt(190, 2), to: image.Pt(-7, 351)},
+		{from: image.Pt(50, 120), to: image.Pt(51, 141)},
+	} {
+		whole := appendEdge(nil, testCase.from, testCase.to, frame, frame)
+		if len(whole) != 1 {
+			t.Fatalf("appendEdge(%v, %v) on the frame gave %d edges, want 1", testCase.from, testCase.to, len(whole))
+		}
+
+		for _, top := range []int{-5, 0, 1, 7, 121, 140, 300} {
+			rows := image.Rect(frame.Min.X, top, frame.Max.X, top+13)
+			band := appendEdge(nil, testCase.from, testCase.to, frame, rows)
+
+			want := whole[0]
+			for ; want.top < rows.Min.Y && want.top < want.bottom; want.top++ {
+				want.x += want.slope
+			}
+
+			want.bottom = min(want.bottom, rows.Max.Y)
+
+			if want.top >= want.bottom {
+				if len(band) != 0 {
+					t.Errorf("edge %v-%v on rows from %d: %+v, want none", testCase.from, testCase.to, top, band)
+				}
+
+				continue
+			}
+
+			if len(band) != 1 || band[0] != want {
+				t.Errorf("edge %v-%v on rows from %d: %+v, want %+v", testCase.from, testCase.to, top, band, want)
+			}
+		}
 	}
 }
 
