@@ -201,7 +201,11 @@ func TestDrawWorkersAllocateNothing(t *testing.T) {
 			frame()
 		}
 
-		if got := testing.AllocsPerRun(allocRuns, frame); got != 0 {
+		// AllocsPerRun reads a process-wide count. A helper waking can make
+		// the runtime start an OS thread, six allocations of its own, which
+		// over allocRuns frames could pass for one a frame. Over a hundred
+		// they cannot, and an allocation on every frame still counts.
+		if got := testing.AllocsPerRun(workerAllocRuns, frame); got != 0 {
 			t.Errorf("%s: a frame at four workers allocated %.1f times, want 0", view, got)
 		}
 
@@ -210,6 +214,10 @@ func TestDrawWorkersAllocateNothing(t *testing.T) {
 		scene.Close()
 	}
 }
+
+// workerAllocRuns is how many frames the four-worker allocation test
+// averages over.
+const workerAllocRuns = 100
 
 // orbitStep and orbitFrames walk the camera once round its two-minute orbit
 // in sixty frames.
