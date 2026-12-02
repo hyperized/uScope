@@ -233,7 +233,7 @@ func benchFrame() source.Frame {
 }
 
 // benchScene builds a scene and the canvas it draws on.
-func benchScene(tb testing.TB) (*radar.Scene, *canvas.Canvas) {
+func benchScene(tb testing.TB, opts ...radar.Option) (*radar.Scene, *canvas.Canvas) {
 	tb.Helper()
 
 	canv, err := canvas.New(panelWidth, panelHeight)
@@ -242,7 +242,7 @@ func benchScene(tb testing.TB) (*radar.Scene, *canvas.Canvas) {
 	}
 
 	src := &fakeSource{frame: benchFrame()}
-	scene := radar.New(testFaces(tb), src, scope.New(scope.WithCurrent(60)))
+	scene := radar.New(testFaces(tb), src, scope.New(scope.WithCurrent(60)), opts...)
 
 	return scene, canv
 }

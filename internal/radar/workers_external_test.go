@@ -1,0 +1,316 @@
+package radar_test
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"image"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/hyperized/uAirwaves/pkg/scope"
+	"github.com/hyperized/uScope/internal/radar"
+	"github.com/hyperized/uScope/internal/source"
+	"github.com/hyperized/uScope/internal/theme"
+	"github.com/hyperized/uScope/pkg/canvas"
+	"github.com/hyperized/uScope/pkg/runways"
+	"github.com/hyperized/uScope/pkg/shore"
+)
+
+// workerFrames is how many orbiting frames each worker test draws.
+const workerFrames = 30
+
+// workerSizes are the pictures the scene is held to: the stream's size, and
+// an odd one no band count divides evenly.
+//
+//nolint:gochecknoglobals // a test table.
+var workerSizes = []image.Point{{X: 2560, Y: 1440}, {X: 641, Y: 479}}
+
+// workerViews are every view the scene has.
+//
+//nolint:gochecknoglobals // a test table.
+var workerViews = []radar.View{radar.ViewScope, radar.View3D, radar.ViewMinimal, radar.ViewMinimal3D}
+
+// workerScene is the demo fleet with its airways history over the real
+// coast and runways, in view under pal, with the demo's clock pinned so the
+// fleet holds still and only the camera moves between frames.
+func workerScene(tb testing.TB, view radar.View, pal theme.Palette, opts ...radar.Option) *radar.Scene {
+	tb.Helper()
+
+	set, err := shore.Load()
+	if err != nil {
+		tb.Fatalf("shore.Load: %v", err)
+	}
+
+	strips, err := runways.Load()
+	if err != nil {
+		tb.Fatalf("runways.Load: %v", err)
+	}
+
+	pinned := time.Date(2026, time.December, 1, 19, 0, 0, 0, time.UTC)
+
+	demo, err := source.NewDemo(
+		source.WithDemoLocation(schipholLat, schipholLon),
+		source.WithDemoClock(func() time.Time { return pinned }),
+		source.WithDemoAirways(),
+	)
+	if err != nil {
+		tb.Fatalf("source.NewDemo: %v", err)
+	}
+
+	scene := radar.New(testFaces(tb), demo, scope.New(),
+		append([]radar.Option{radar.WithShore(set), radar.WithRunways(strips)}, opts...)...)
+	scene.Apply(radar.Settings{
+		View: view, Tilt: 25, RangeNm: 60, Runways: true, Airways: true,
+		MinimalShore: true, MinimalAirports: true,
+	})
+	scene.SetPalette(pal)
+
+	return scene
+}
+
+// orbitHashes draws frames orbiting frames of scene on a fresh canvas of size
+// and hashes each.
+func orbitHashes(tb testing.TB, scene *radar.Scene, size image.Point, frames int) [][sha256.Size]byte {
+	tb.Helper()
+
+	canv, err := canvas.New(size.X, size.Y)
+	if err != nil {
+		tb.Fatalf("canvas.New: %v", err)
+	}
+
+	hashes := make([][sha256.Size]byte, frames)
+	elapsed := time.Duration(0)
+
+	for index := range hashes {
+		elapsed += time.Second / 30
+		scene.Draw(canv, elapsed)
+		hashes[index] = sha256.Sum256(canv.Image().Pix)
+	}
+
+	return hashes
+}
+
+// TestDrawWorkersMatchSerial holds every view, by night and by day, at both
+// sizes, to the serial picture byte for byte over thirty orbiting frames.
+//
+// The odd size takes every pairing of two, three and four workers with
+// seven, thirteen and thirty-two bands. The stream's size takes three of
+// them, which still put every worker count and every band count on it: the
+// full set there is most of the package's time under the race detector with
+// coverage on, and a pairing is no likelier to go wrong on a large picture
+// than on a small one.
+func TestDrawWorkersMatchSerial(t *testing.T) {
+	t.Parallel()
+
+	for _, view := range workerViews {
+		for _, light := range []struct {
+			name string
+			pal  theme.Palette
+		}{{name: "night", pal: theme.Night}, {name: "day", pal: theme.Day}} {
+			for _, size := range workerSizes {
+				t.Run(fmt.Sprintf("%s/%s/%dx%d", view, light.name, size.X, size.Y), func(t *testing.T) {
+					t.Parallel()
+
+					checkWorkers(t, view, light.pal, size)
+				})
+			}
+		}
+	}
+}
+
+func checkWorkers(t *testing.T, view radar.View, pal theme.Palette, size image.Point) {
+	t.Helper()
+
+	want := orbitHashes(t, workerScene(t, view, pal), size, workerFrames)
+
+	for _, pair := range pairingsFor(size) {
+		scene := workerScene(t, view, pal, radar.WithDrawWorkers(pair.workers), radar.WithDrawBands(pair.bands))
+		got := orbitHashes(t, scene, size, workerFrames)
+		scene.Close()
+
+		for index := range want {
+			if got[index] != want[index] {
+				t.Fatalf("%d workers, %d bands: frame %d differs from the serial draw", pair.workers, pair.bands, index)
+			}
+		}
+	}
+}
+
+// pairing is a worker count and a band count.
+type pairing struct{ workers, bands int }
+
+// pairingsFor is every pairing for the odd size, and three that between
+// them hold every count for the stream's size.
+func pairingsFor(size image.Point) []pairing {
+	if size == workerSizes[0] {
+		return []pairing{{workers: 2, bands: 7}, {workers: 3, bands: 13}, {workers: 4, bands: 32}}
+	}
+
+	all := make([]pairing, 0, 9)
+
+	for _, workers := range []int{2, 3, 4} {
+		for _, bands := range []int{7, 13, 32} {
+			all = append(all, pairing{workers: workers, bands: bands})
+		}
+	}
+
+	return all
+}
+
+// TestDrawWorkersAllocateNothing holds a recorded frame at four workers to
+// zero allocations in every view, once the camera has been round once.
+//
+// The warm-up is a whole orbit because what grows depends on the angle: the
+// largest fill a band meets, and so its scratch, changes as the camera
+// turns, the same as the serial scene's scratch does. The frames step two
+// seconds at a time, which divides the orbit, so the measured frames stand
+// at angles the warm-up has already drawn.
+//
+//nolint:paralleltest // AllocsPerRun refuses to run inside a parallel test.
+func TestDrawWorkersAllocateNothing(t *testing.T) {
+	for _, view := range workerViews {
+		scene := workerScene(t, view, theme.Night, radar.WithDrawWorkers(4))
+
+		canv, err := canvas.New(workerSizes[0].X, workerSizes[0].Y)
+		if err != nil {
+			t.Fatalf("canvas.New: %v", err)
+		}
+
+		elapsed := time.Duration(0)
+		frame := func() {
+			elapsed += orbitStep
+			scene.Draw(canv, elapsed)
+		}
+
+		for range orbitFrames {
+			frame()
+		}
+
+		if got := testing.AllocsPerRun(allocRuns, frame); got != 0 {
+			t.Errorf("%s: a frame at four workers allocated %.1f times, want 0", view, got)
+		}
+
+		t.Logf("%s: %d commands, %d replays, %d command bytes a frame",
+			view, scene.BandStats().Commands, scene.BandStats().Flushes, scene.BandStats().CommandBytes)
+		scene.Close()
+	}
+}
+
+// orbitStep and orbitFrames walk the camera once round its two-minute orbit
+// in sixty frames.
+const (
+	orbitStep   = 2 * time.Second
+	orbitFrames = 60
+)
+
+// TestDrawWorkersCloseStopsCrew holds Close to leaving no goroutine of the
+// scene's behind, and the scene to drawing on afterwards.
+//
+//nolint:paralleltest // counts the process's goroutines.
+func TestDrawWorkersCloseStopsCrew(t *testing.T) {
+	before := runtime.NumGoroutine()
+
+	scene := workerScene(t, radar.View3D, theme.Night, radar.WithDrawWorkers(4))
+	orbitHashes(t, scene, workerSizes[1], 2)
+	scene.Close()
+	scene.Close()
+
+	if got := runtime.NumGoroutine(); got > before {
+		t.Errorf("%d goroutines after Close, %d before the scene", got, before)
+	}
+
+	orbitHashes(t, scene, workerSizes[1], 1)
+}
+
+// TestDrawWorkersOneIsSerial holds one worker, and a count the option
+// cannot use, to the serial path: nothing recorded.
+func TestDrawWorkersOneIsSerial(t *testing.T) {
+	t.Parallel()
+
+	for _, workers := range []int{1, 0, -2, radar.MaxDrawWorkers + 1} {
+		scene := workerScene(t, radar.View3D, theme.Night, radar.WithDrawWorkers(workers), radar.WithDrawBands(-1))
+		orbitHashes(t, scene, workerSizes[1], 1)
+
+		if stats := scene.BandStats(); stats != (canvas.Stats{}) {
+			t.Errorf("WithDrawWorkers(%d) recorded %+v, want nothing", workers, stats)
+		}
+
+		scene.Close()
+	}
+}
+
+// BenchmarkDrawWorkers draws BenchmarkDraw's flat, 3D and bare 3D cases and
+// a busy 3D frame at the stream's size, at one to four workers. ns/op is a
+// frame's wall time and cpu-ns/op the CPU every thread spent on it. The
+// busy frames orbit, so every frame is drawn from scratch; the panel-sized
+// cases hold the camera still, as BenchmarkDraw does.
+func BenchmarkDrawWorkers(b *testing.B) {
+	for _, testCase := range []struct {
+		name string
+		set  radar.Settings
+		busy bool
+	}{
+		{name: "altitude/night", set: radar.Settings{Colour: radar.ColourAltitude}},
+		{name: "3d", set: radar.Settings{Colour: radar.ColourAltitude, View: radar.View3D}},
+		{name: "minimal3d", set: radar.Settings{Colour: radar.ColourAltitude, View: radar.ViewMinimal3D}},
+		{name: "busy-3d-2560x1440", busy: true},
+	} {
+		for workers := 1; workers <= 4; workers++ {
+			b.Run(fmt.Sprintf("%s/workers%d", testCase.name, workers), func(b *testing.B) {
+				option := radar.WithDrawWorkers(workers)
+
+				var (
+					scene *radar.Scene
+					canv  *canvas.Canvas
+					step  time.Duration
+				)
+
+				if testCase.busy {
+					scene, step = workerScene(b, radar.View3D, theme.Night, option), time.Second/30
+					canv, _ = canvas.New(workerSizes[0].X, workerSizes[0].Y)
+				} else {
+					scene, canv = benchScene(b, option)
+					scene.Apply(testCase.set)
+					scene.SetPalette(theme.Night)
+				}
+
+				defer scene.Close()
+
+				benchDrawWorkers(b, scene, canv, step)
+			})
+		}
+	}
+}
+
+// benchDrawWorkers times scene's frames, each step further on, after an
+// orbit's warm-up when the camera moves.
+func benchDrawWorkers(b *testing.B, scene *radar.Scene, canv *canvas.Canvas, step time.Duration) {
+	b.Helper()
+
+	elapsed := time.Duration(0)
+	for range orbitFrames {
+		elapsed += step
+		scene.Draw(canv, elapsed)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+
+	start, began := processCPU(), time.Now()
+
+	var replay time.Duration
+
+	for b.Loop() {
+		elapsed += step
+		scene.Draw(canv, elapsed)
+		replay += scene.BandStats().Replay
+	}
+
+	wall := time.Since(began)
+
+	b.ReportMetric(float64(processCPU()-start)/float64(b.N), "cpu-ns/op")
+	b.ReportMetric(100*float64(wall-replay)/float64(wall), "serial-%")
+	b.ReportMetric(float64(scene.BandStats().Commands), "commands")
+	b.ReportMetric(float64(max(scene.BandStats().Flushes-1, 0)), "barriers")
+}
