@@ -43,9 +43,12 @@ type Recorder struct {
 	workers int
 	spin    time.Duration
 
-	// scratch is one band worker per crew worker, indexed by the worker
-	// number crew.Run hands out. replay is the method value given to the
-	// crew, made once so a flush allocates nothing.
+	// scratch is one band worker per band. A band, not a crew worker, owns
+	// its fill scratch: a band always replays the same kind of commands, so
+	// its scratch stops growing after the first frame, where scratch per
+	// worker would keep growing for as long as the race for bands kept
+	// handing a worker a larger band than it had met. replay is the method
+	// value given to the crew, made once so a flush allocates nothing.
 	scratch []*bandWorker
 	replay  func(worker, band int)
 	table   [opCount]replayer
@@ -160,11 +163,6 @@ func NewRecorder(opts ...RecorderOption) *Recorder {
 		opt(rec)
 	}
 
-	rec.scratch = make([]*bandWorker, rec.workers)
-	for index := range rec.scratch {
-		rec.scratch[index] = newBandWorker()
-	}
-
 	if rec.workers > 1 {
 		rec.team = crew.New(rec.workers-1, crew.WithSpin(rec.spin))
 	}
@@ -199,6 +197,7 @@ func (r *Recorder) Begin(canv *Canvas) {
 
 	for len(r.lists) < r.count {
 		r.lists = append(r.lists, nil)
+		r.scratch = append(r.scratch, newBandWorker())
 	}
 
 	canv.link.rec = r

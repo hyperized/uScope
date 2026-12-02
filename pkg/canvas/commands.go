@@ -481,9 +481,9 @@ func (r *Recorder) replayLayers(worker *bandWorker, body []uint64) {
 // rebuilds the call.
 type layerRef struct{ from, to, ink, inks int }
 
-// bandWorker is what one crew worker owns: a canvas header it points at the
-// band being replayed, with its own fill scratch, and the headers it rebuilds
-// recorded arguments into.
+// bandWorker is what one band owns: a canvas header pointed at the band for
+// each command, with its own fill scratch, and the headers recorded
+// arguments are rebuilt into.
 type bandWorker struct {
 	img    image.RGBA
 	canv   *Canvas
@@ -499,12 +499,12 @@ func newBandWorker() *bandWorker {
 	return worker
 }
 
-// replayBand runs one band's commands in record order, each on the worker's
+// replayBand runs one band's commands in record order, each on the band's
 // canvas pointed at the command's window cut to the band. It is the work the
-// crew shares out, so it runs on several goroutines at once, each with its
-// own worker and band.
-func (r *Recorder) replayBand(index, band int) {
-	worker := r.scratch[index]
+// crew shares out, so it runs on several goroutines at once, never twice for
+// one band at a time.
+func (r *Recorder) replayBand(_, band int) {
+	worker := r.scratch[band]
 	rows := r.root.Rect
 	rows.Min.Y, rows.Max.Y = r.bandStart(band), r.bandStart(band+1)
 
