@@ -96,6 +96,10 @@ type sceneDeps struct {
 	shoreSet   *shore.Set
 	runwaySet  *runways.Set
 
+	// drawWorkers is how many goroutines the radar spreads a frame over;
+	// see radar.WithDrawWorkers. Zero reads as one.
+	drawWorkers int
+
 	// biasTee is what the radar's b key asks to flip. A nil one leaves the
 	// key unbound and the cap undrawn, which is what a caller building scenes
 	// without a run loop around them gets.
@@ -111,6 +115,8 @@ func (r *runner) defaultScenes() ([]Drawer, error) {
 		shoreSet:   r.shoreSet,
 		runwaySet:  r.runwaySet,
 		biasTee:    r.biasTee,
+
+		drawWorkers: r.drawWorkers,
 	})
 }
 
@@ -146,7 +152,8 @@ func buildScenes(small, body, bodyBold, large fontLoader, deps sceneDeps) ([]Dra
 	return []Drawer{
 		radar.New(radar.Faces(faces), src, scopeRange,
 			radar.WithBattery(deps.battery), radar.WithShore(deps.shoreSet),
-			radar.WithRunways(deps.runwaySet), radar.WithBiasTee(deps.biasTee)),
+			radar.WithRunways(deps.runwaySet), radar.WithBiasTee(deps.biasTee),
+			radar.WithDrawWorkers(deps.drawWorkers)),
 		pattern.New(),
 	}, nil
 }

@@ -572,6 +572,14 @@ type Scene struct {
 	grouped [40]byte
 	coords  [24]byte
 	clock   [16]byte
+
+	// rec records each frame and replays it in bands on drawWorkers
+	// goroutines cut into drawBands bands. It is nil with one worker, which
+	// leaves Draw exactly the serial path it always was. The three sit at
+	// the end so the fields the frame reads keep the places they had.
+	rec         *canvas.Recorder
+	drawWorkers int
+	drawBands   int
 }
 
 // Option adjusts a Scene at construction.
@@ -691,6 +699,9 @@ func New(faces Faces, src source.Source, scopeRange *scope.Scope, opts ...Option
 		stars:      true,
 		corridors:  true,
 		exaggerate: DefaultExaggerate,
+
+		drawWorkers: 1,
+		drawBands:   canvas.DefaultBands,
 	}
 
 	// The starting palette goes in through the setter rather than into the
@@ -703,6 +714,10 @@ func New(faces Faces, src source.Source, scopeRange *scope.Scope, opts ...Option
 
 	for _, opt := range opts {
 		opt(scene)
+	}
+
+	if scene.drawWorkers > 1 {
+		scene.rec = canvas.NewRecorder(canvas.WithWorkers(scene.drawWorkers), canvas.WithBands(scene.drawBands))
 	}
 
 	return scene
@@ -745,7 +760,16 @@ type layout struct {
 // fade-in all have to advance
 // once per drawn frame whatever the feed is doing, and the run loop's own
 // clock is the only thing that measures that.
+//
+// With WithDrawWorkers above one the frame is recorded and replayed in bands
+// on the scene's crew, and Draw returns only once every band is painted, so
+// the canvas is complete and free to hand on when it does.
 func (s *Scene) Draw(dst *canvas.Canvas, elapsed time.Duration) {
+	if s.rec != nil {
+		s.rec.Begin(dst)
+		defer s.rec.End()
+	}
+
 	frame := s.src.Frame()
 	if frame.Now.IsZero() {
 		frame.Now = s.now()

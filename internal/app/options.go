@@ -60,6 +60,10 @@ type runner struct {
 	// draws none, for the reason a nil shoreSet draws no coast.
 	runwaySet *runways.Set
 
+	// drawWorkers is --draw-workers, handed to the radar scene. Zero, the
+	// default, is the scene's own default of one.
+	drawWorkers int
+
 	// biasTee runs the b key's flip off the draw goroutine. It is built after
 	// the options have been applied, because it holds the source and the
 	// stderr they may have replaced, and Run waits on it before returning.
@@ -217,6 +221,13 @@ func WithShore(set *shore.Set) Option {
 // startup by main for the reason WithShore gives.
 func WithRunways(set *runways.Set) Option {
 	return func(r *runner) { r.runwaySet = set }
+}
+
+// WithDrawWorkers is --draw-workers: how many goroutines the radar scene
+// spreads a frame over. The scene checks the range and keeps one for a
+// count it cannot use.
+func WithDrawWorkers(n int) Option {
+	return func(r *runner) { r.drawWorkers = n }
 }
 
 // WithScopeRange replaces the display-range control, which is what a test
