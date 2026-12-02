@@ -135,11 +135,24 @@ func TestCloseStopsHelpers(t *testing.T) {
 	team.Close()
 	team.Close()
 
-	if got := runtime.NumGoroutine(); got > before {
+	if got := goroutinesAfter(before); got > before {
 		t.Errorf("%d goroutines after Close, %d before New", got, before)
 	}
 
 	checkRun(t, team, 40)
+}
+
+// goroutinesAfter waits up to a second for the process to be back to at
+// most want goroutines and returns how many it has. Close returns once each
+// helper has run its last line, which can be a moment before the runtime
+// stops counting it.
+func goroutinesAfter(want int) int {
+	deadline := time.Now().Add(time.Second)
+	for runtime.NumGoroutine() > want && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+
+	return runtime.NumGoroutine()
 }
 
 // TestCleanupStopsHelpers drops a crew without Close and wants its helpers
