@@ -102,6 +102,11 @@ type Stats struct {
 	// ArenaBytes is how many bytes of arguments were copied: points, ring
 	// lengths, inks and row tables.
 	ArenaBytes int
+
+	// Replay is the wall time spent replaying, which is the part of the
+	// frame spread over the crew. The rest of the frame, the caller's own
+	// work and the recording, ran on the caller alone.
+	Replay time.Duration
 }
 
 // RecorderOption configures a Recorder.
@@ -222,6 +227,7 @@ func (r *Recorder) flush() {
 		return
 	}
 
+	start := time.Now()
 	r.frame.Flushes++
 	r.frame.CommandBytes += len(r.words) * wordBytes
 	r.frame.ArenaBytes += len(r.points)*pointBytes + len(r.ints)*wordBytes + len(r.inks)*colourBytes + len(r.flags)
@@ -240,6 +246,7 @@ func (r *Recorder) flush() {
 	}
 
 	r.reset()
+	r.frame.Replay += time.Since(start)
 }
 
 // reset empties the list and the arenas, keeping their storage.
