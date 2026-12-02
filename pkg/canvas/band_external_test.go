@@ -348,7 +348,7 @@ func TestBandDrawsTheSameBytes(t *testing.T) {
 
 	for _, name := range slices.Sorted(maps.Keys(bandShapers)) {
 		for _, size := range []image.Point{{37, 53}, {101, 67}, {255, 143}} {
-			for _, height := range []int{1, 3, 7, 45, size.Y - 1} {
+			for _, height := range bandHeights(size) {
 				t.Run(fmt.Sprintf("%s/%dx%d/band%d", name, size.X, size.Y, height), func(t *testing.T) {
 					t.Parallel()
 
@@ -360,6 +360,23 @@ func TestBandDrawsTheSameBytes(t *testing.T) {
 		}
 	}
 }
+
+// bandHeights is the band heights a picture of size is cut into: one, three,
+// seven, 45 and one short of the whole. The widest picture skips one and
+// three, which cut it into 143 and 48 bands and cost most of the package's
+// time under the race detector with coverage on; the two narrower pictures
+// still take every height, and the wide one is there for the long bands.
+func bandHeights(size image.Point) []int {
+	if size.X > wideBand {
+		return []int{7, 45, size.Y - 1}
+	}
+
+	return []int{1, 3, 7, 45, size.Y - 1}
+}
+
+// wideBand is the widest picture bandHeights cuts into bands of every
+// height.
+const wideBand = 200
 
 // bandCalls is how many calls each target gets per seed.
 const bandCalls = 40
