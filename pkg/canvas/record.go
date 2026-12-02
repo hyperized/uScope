@@ -240,6 +240,7 @@ func (r *Recorder) flush() {
 	}
 
 	r.reset()
+	r.evenScratch()
 }
 
 // reset empties the list and the arenas, keeping their storage.
