@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"sync"
 	"testing"
 
 	"github.com/hyperized/uScope/pkg/canvas"
@@ -85,9 +86,23 @@ func patterned(t *testing.T, side int) *canvas.Canvas {
 		t.Fatalf("New: %v", err)
 	}
 
-	for index := range canv.Image().Pix {
-		canv.Image().Pix[index] = byte(index*31 + 5) //nolint:gosec // a pattern, wrapping on purpose.
-	}
+	// The pattern is built once per side and copied: the comparison tests
+	// make thousands of these, and under the race detector a write per byte
+	// was most of their time.
+	pattern, _ := patterns.LoadOrStore(side, func() []byte {
+		pix := make([]byte, len(canv.Image().Pix))
+		for index := range pix {
+			pix[index] = byte(index*31 + 5) //nolint:gosec // a pattern, wrapping on purpose.
+		}
+
+		return pix
+	}())
+	copy(canv.Image().Pix, pattern.([]byte)) //nolint:forcetypeassert // only []byte is stored.
 
 	return canv
 }
+
+// patterns holds patterned's bytes by side.
+//
+//nolint:gochecknoglobals // a cache shared by parallel tests.
+var patterns sync.Map

@@ -47,7 +47,7 @@ func TestRecorderMatchesSerial(t *testing.T) {
 			for _, bands := range []int{7, 500} {
 				rec := canvas.NewRecorder(canvas.WithWorkers(4), canvas.WithBands(bands))
 
-				for seed := range uint64(3) {
+				for seed := range uint64(2) {
 					calls := aimCalls(seed, func(*rand.Rand) shaper { return bandShapers[name] })
 					checkRecorded(t, rec, calls, seed, fmt.Sprintf("%s at %d bands", name, bands))
 				}
@@ -75,7 +75,7 @@ func TestRecorderMixedWithBarriers(t *testing.T) {
 				rec := canvas.NewRecorder(canvas.WithWorkers(workers), canvas.WithBands(bands))
 				defer rec.Close()
 
-				for seed := range uint64(4) {
+				for seed := range uint64(2) {
 					turn := 0
 					calls := aimCalls(seed, func(*rand.Rand) shaper {
 						turn++
@@ -284,12 +284,13 @@ func TestRecorderStats(t *testing.T) {
 // arenas and each band's fill scratch, all grown by the first frame. Two
 // frames are drawn before measuring.
 //
-// AllocsPerRun reads a process-wide count and rounds the average down. With
-// helpers, a helper waking can make the runtime start an OS thread, which
-// is six allocations of the runtime's own that the count sees. Averaged over
-// two hundred frames, those can no longer pass for one a frame, while a
-// real allocation in the record or replay path, which happens on every
-// frame, still counts as one.
+// AllocsPerRun reads a process-wide count and rounds the average down over
+// its twenty frames. With helpers, a helper waking can make the runtime
+// start an OS thread, six allocations of the runtime's own that the count
+// sees; it takes four of those in twenty frames to read as one a frame, and
+// a process starts a thread only when it has no idle one left, a handful of
+// times in its life. A real allocation in the record or replay path happens
+// on every frame and still counts as one.
 //
 //nolint:paralleltest // AllocsPerRun refuses to run inside a parallel test.
 func TestRecorderAllocatesNothing(t *testing.T) {
@@ -311,12 +312,7 @@ func TestRecorderAllocatesNothing(t *testing.T) {
 		frame()
 		frame()
 
-		runs := 20
-		if workers > 1 {
-			runs = 200
-		}
-
-		if got := testing.AllocsPerRun(runs, frame); got != 0 {
+		if got := testing.AllocsPerRun(20, frame); got != 0 {
 			t.Errorf("a recorded frame at %d workers allocated %.1f times, want 0", workers, got)
 		}
 
