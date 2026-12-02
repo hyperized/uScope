@@ -17,8 +17,13 @@ import (
 	"github.com/hyperized/uScope/pkg/shore"
 )
 
-// workerFrames is how many orbiting frames each worker test draws.
-const workerFrames = 30
+// The identity test's frames: thirty at the odd size, which go once round
+// the orbit four seconds apart, and six at the stream's size, twenty
+// seconds apart, so both sizes see the camera from every side.
+const (
+	smallFrames = 30
+	largeFrames = 6
+)
 
 // workerSizes are the pictures the scene is held to: the stream's size, and
 // an odd one no band count divides evenly.
@@ -69,8 +74,8 @@ func workerScene(tb testing.TB, view radar.View, pal theme.Palette, opts ...rada
 	return scene
 }
 
-// orbitHashes draws frames orbiting frames of scene on a fresh canvas of size
-// and hashes each.
+// orbitHashes draws a number of frames of scene, spread evenly round one
+// orbit, on a fresh canvas of size, and hashes each.
 func orbitHashes(tb testing.TB, scene *radar.Scene, size image.Point, frames int) [][sha256.Size]byte {
 	tb.Helper()
 
@@ -83,7 +88,7 @@ func orbitHashes(tb testing.TB, scene *radar.Scene, size image.Point, frames int
 	elapsed := time.Duration(0)
 
 	for index := range hashes {
-		elapsed += time.Second / 30
+		elapsed += orbitPeriod / time.Duration(frames)
 		scene.Draw(canv, elapsed)
 		hashes[index] = sha256.Sum256(canv.Image().Pix)
 	}
@@ -92,14 +97,18 @@ func orbitHashes(tb testing.TB, scene *radar.Scene, size image.Point, frames int
 }
 
 // TestDrawWorkersMatchSerial holds every view, by night and by day, at both
-// sizes, to the serial picture byte for byte over thirty orbiting frames.
+// sizes, to the serial picture byte for byte, with the camera going once
+// round the orbit.
 //
-// The odd size takes every pairing of two, three and four workers with
-// seven, thirteen and thirty-two bands. The stream's size takes three of
-// them, which still put every worker count and every band count on it: the
-// full set there is most of the package's time under the race detector with
-// coverage on, and a pairing is no likelier to go wrong on a large picture
-// than on a small one.
+// The odd size takes thirty frames and every pairing of two, three and four
+// workers with seven, thirteen and thirty-two bands. The stream's size takes
+// six frames and three pairings, which still put every worker count and
+// every band count on it. The cases run one after another, each scene closed
+// before the next is made, so only one crew is alive at a time: on a runner
+// with two cores, sixteen of them side by side under the race detector with
+// coverage on took the package past go test's ten minutes.
+//
+//nolint:paralleltest,tparallel // the subtests run in turn on purpose; see above.
 func TestDrawWorkersMatchSerial(t *testing.T) {
 	t.Parallel()
 
@@ -110,8 +119,6 @@ func TestDrawWorkersMatchSerial(t *testing.T) {
 		}{{name: "night", pal: theme.Night}, {name: "day", pal: theme.Day}} {
 			for _, size := range workerSizes {
 				t.Run(fmt.Sprintf("%s/%s/%dx%d", view, light.name, size.X, size.Y), func(t *testing.T) {
-					t.Parallel()
-
 					checkWorkers(t, view, light.pal, size)
 				})
 			}
@@ -122,11 +129,16 @@ func TestDrawWorkersMatchSerial(t *testing.T) {
 func checkWorkers(t *testing.T, view radar.View, pal theme.Palette, size image.Point) {
 	t.Helper()
 
-	want := orbitHashes(t, workerScene(t, view, pal), size, workerFrames)
+	frames := smallFrames
+	if size == workerSizes[0] {
+		frames = largeFrames
+	}
+
+	want := orbitHashes(t, workerScene(t, view, pal), size, frames)
 
 	for _, pair := range pairingsFor(size) {
 		scene := workerScene(t, view, pal, radar.WithDrawWorkers(pair.workers), radar.WithDrawBands(pair.bands))
-		got := orbitHashes(t, scene, size, workerFrames)
+		got := orbitHashes(t, scene, size, frames)
 		scene.Close()
 
 		for index := range want {
@@ -159,7 +171,9 @@ func pairingsFor(size image.Point) []pairing {
 }
 
 // TestDrawWorkersAllocateNothing holds a recorded frame at four workers to
-// zero allocations in every view, once the camera has been round once.
+// zero allocations in every view, once the camera has been round once. It
+// draws at the odd size: what it guards does not depend on the size, and
+// the stream's size cost minutes under the race detector.
 //
 // The warm-up is a whole orbit because what grows depends on the angle: the
 // largest fill a band meets, and so its scratch, changes as the camera
@@ -172,7 +186,7 @@ func TestDrawWorkersAllocateNothing(t *testing.T) {
 	for _, view := range workerViews {
 		scene := workerScene(t, view, theme.Night, radar.WithDrawWorkers(4))
 
-		canv, err := canvas.New(workerSizes[0].X, workerSizes[0].Y)
+		canv, err := canvas.New(workerSizes[1].X, workerSizes[1].Y)
 		if err != nil {
 			t.Fatalf("canvas.New: %v", err)
 		}
@@ -341,9 +355,11 @@ func benchDrawWorkers(b *testing.B, scene *radar.Scene, canv *canvas.Canvas, ste
 // scratch to a size another band had already needed. The bands now grow
 // together, to a power of two, and the growth dies out.
 //
-// The camera goes round twice at two different steps to warm up, then a
-// third time at a step of its own, so every frame of that orbit stands at
-// an angle never drawn before. Averaged over the orbit, as the board's
+// The camera goes round three times at three steps of about two seconds to
+// warm up, then a fourth time at a step of its own, so every frame of that
+// orbit stands at an angle never drawn before. Measured on this scene, the
+// three warm-up orbits allocated about 3,400, 6 and 64 times, the last being
+// the bands growing together past a power of two, and the fourth none. Averaged over the orbit, as the board's
 // benchmark averages, that has to come to less than one allocation a frame,
 // which is zero in AllocsPerRun's count. A single allocation in a whole
 // orbit can still happen and is allowed: now and then the Go scheduler
@@ -370,14 +386,14 @@ func TestDrawWorkersAllocateNothingOverALongOrbit(t *testing.T) {
 		scene.Draw(canv, elapsed)
 	}
 
-	for _, warm := range []time.Duration{orbitStep, 207 * time.Millisecond} {
-		step = warm
-		for range orbitPeriod / warm {
+	for turn := range 3 {
+		step = orbitStep + time.Duration(turn)*70*time.Millisecond
+		for range orbitPeriod / step {
 			frame()
 		}
 	}
 
-	step = 214 * time.Millisecond
+	step = orbitStep + 210*time.Millisecond
 
 	if got := testing.AllocsPerRun(int(orbitPeriod/step), frame); got != 0 {
 		t.Errorf("an orbit at new angles allocated %.1f times a frame, want 0", got)
