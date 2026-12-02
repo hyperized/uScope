@@ -169,9 +169,12 @@ func (c *Crew) Run(count int, work func(worker, piece int)) {
 	shared.drain(0)
 
 	// A helper still inside a piece finishes it shortly; parking here would
-	// cost more than the wait.
-	for shared.busy.Load() != 0 {
-		runtime.Gosched()
+	// cost more than the wait. The loop yields now and then, so a helper
+	// that was preempted inside its piece gets the processor back.
+	for spins := 1; shared.busy.Load() != 0; spins++ {
+		if spins%yieldEvery == 0 {
+			runtime.Gosched()
+		}
 	}
 
 	// Dropped so a parked crew holds nothing of the caller's.
@@ -234,10 +237,16 @@ func (t *team) serve(hand *helper, worker int) {
 
 // await returns true when there may be pieces to take and false when the
 // crew is closed. It looks for the spin and then parks.
+//
+// The spin is a plain loop on the state word. Yielding to the scheduler on
+// every turn, the obvious way to be polite, measured as most of a frame's
+// CPU on macOS: each yield with idle processors about tries to wake a thread
+// for them. The clock is read only every yieldEvery turns for the same
+// reason.
 func (t *team) await(hand *helper) bool {
 	deadline := time.Now().Add(t.spin)
 
-	for {
+	for spins := 1; ; spins++ {
 		if t.closed.Load() {
 			return false
 		}
@@ -246,13 +255,15 @@ func (t *team) await(hand *helper) bool {
 			return true
 		}
 
-		if time.Now().After(deadline) {
+		if spins%yieldEvery == 0 && time.Now().After(deadline) {
 			return t.park(hand)
 		}
-
-		runtime.Gosched()
 	}
 }
+
+// yieldEvery is how many turns of a spin go by between looks at the clock,
+// and between yields while Run waits for helpers to finish.
+const yieldEvery = 64
 
 // park sleeps until Run or Close wakes the helper. The look after asleep is
 // set closes the gap where work arrives between the last look and the sleep:
