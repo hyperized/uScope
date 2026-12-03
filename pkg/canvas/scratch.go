@@ -91,8 +91,12 @@ func roomFor(n int) int {
 	return 1 << bits.Len(uint(n-1)) //nolint:gosec // n is at least one here.
 }
 
-// evenScratch grows every band's scratch, and its list in the band index, to
-// the largest any band has needed.
+// evenScratch grows every band's scratch, and its list in the index of the
+// page just replayed, to the largest any band has needed. Only that page's
+// lists are read or touched, and it must be empty: the other page may hold
+// commands the caller has recorded since, and it is evened to its own
+// largest list when its turn comes, so a page that only ever holds the
+// smaller parts of a frame stays small.
 //
 // Each band grows its own scratch to the largest fill it has replayed. As a
 // camera turns, the heaviest rows move from band to band, and every band
@@ -107,7 +111,7 @@ func roomFor(n int) int {
 // orbit. It
 // costs a pass over the bands' capacities per replay, nothing once they are
 // even, and memory: every band holds the largest band's scratch.
-func (r *Recorder) evenScratch() {
+func (r *Recorder) evenScratch(played *page) {
 	var (
 		want                      scratchSize
 		list, rings, layers, refs int
@@ -117,7 +121,7 @@ func (r *Recorder) evenScratch() {
 		worker := r.scratch[band]
 		want.widen(worker.canv.scratchSize())
 
-		list = max(list, cap(r.lists[band]))
+		list = max(list, cap(played.lists[band]))
 		rings, layers = max(rings, cap(worker.rings)), max(layers, cap(worker.layers))
 		refs = max(refs, cap(worker.refs))
 	}
@@ -126,7 +130,7 @@ func (r *Recorder) evenScratch() {
 		worker := r.scratch[band]
 		worker.canv.reserveScratch(want)
 
-		r.lists[band] = reserve(r.lists[band], list)
+		played.lists[band] = reserve(played.lists[band], list)
 		worker.rings, worker.layers, worker.refs = reserve(worker.rings, rings), reserve(worker.layers, layers),
 			reserve(worker.refs, refs)
 	}

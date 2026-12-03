@@ -30,14 +30,41 @@ type link struct {
 // they were recorded, on a Band of its own, so by Band's promise the picture
 // comes out byte for byte the one drawn without a recorder.
 //
+// Handoff gives what is recorded so far to the helpers and returns at once,
+// so they paint it while the caller records what comes next. The picture is
+// the same with or without it; see Handoff for what it asks of the caller.
+//
 // Arguments the caller may reuse once a call returns, such as rings, inks and
 // row tables, are copied when recorded. A RowPainter is kept by reference
-// until the replay that runs it.
+// until the replay that runs it has finished.
 //
-// A Recorder is driven from one goroutine: Begin, the drawing, End, and
-// Stats after. Close stops its crew; a recorder dropped without Close has its
-// crew stopped by the garbage collector.
+// The commands are kept in two pages, one recorded into while the other is
+// out. A frame with an even number of Handoffs puts the same parts in the
+// same page every time, and each page grows to the largest part it holds.
+// When the number is odd, or changes from frame to frame, the parts swap
+// pages, and both grow to the largest part of the frame: at worst twice
+// what that part needs, never more.
+//
+// A Recorder is driven from one goroutine: Begin, the drawing, Handoff, End,
+// Close, and Stats after. Close belongs to that goroutine too, because it
+// waits for a page that is out and puts its storage back; called from
+// another goroutine while a frame is being drawn it races with the
+// drawing. A recorder dropped without Close has its crew stopped by the
+// garbage collector, unless it was dropped between a Handoff and the End
+// after it, which leaves the crew holding the recorder.
 type Recorder struct {
+	// The commands live in two pages so one can be replayed while the other
+	// is written. The embedded page is the one being recorded into, and only
+	// the recording goroutine touches it.
+	//
+	// While aloft is set the helpers read playing and everything it points
+	// at, and the recording goroutine reads and writes none of it: not that
+	// page, not the bands' scratch, not the pixels. Whatever needs any of
+	// them calls join first. Every field of the Recorder the helpers read
+	// is written before the page is offered to the crew and not again
+	// until it is joined.
+	*page
+
 	team    *crew.Crew
 	bands   int
 	workers int
@@ -57,14 +84,29 @@ type Recorder struct {
 	root  *image.RGBA
 	count int
 
+	// spare is the page not being recorded into. playing is the page a
+	// replay reads, which is spare while a handed-off page is aloft and
+	// the embedded page during a flush.
+	spare   *page
+	playing *page
+	aloft   bool
+	pages   [pageCount]*page
+
+	frame Stats
+	done  Stats
+}
+
+// page is a run of recorded commands and everything they point into.
+type page struct {
 	// words is the command list: a header word per command and its body
 	// after it. lists holds, per band, the offset in words of every command
 	// that may paint a row of that band, in record order.
-	words   []uint64
-	lists   [][]uint32
-	busy    int
-	windows []window
-	last    int
+	words    []uint64
+	lists    [][]uint32
+	busy     int
+	windows  []window
+	last     int
+	commands int
 
 	// The arenas the bodies point into. They are typed rather than packed
 	// into words so a band can hand a fill its rings as slices of the arena
@@ -74,10 +116,10 @@ type Recorder struct {
 	inks     []color.RGBA
 	flags    []bool
 	painters []RowPainter
-
-	frame Stats
-	done  Stats
 }
+
+// pageCount is two: one page to record into while the other is replayed.
+const pageCount = 2
 
 // window is the rectangle a command paints in and the one it lays its shape
 // out against: a canvas's img.Rect and frame.
@@ -90,9 +132,13 @@ type Stats struct {
 	// Commands is how many calls were recorded.
 	Commands int
 
-	// Flushes is how many replays ran, End's included: one more than the
-	// barriers that found something to replay.
+	// Flushes is how many replays ran: one for every Handoff, barrier and
+	// End that found something to replay.
 	Flushes int
+
+	// Handoffs is how many of those replays Handoff started, to run while
+	// the caller went on recording.
+	Handoffs int
 
 	// CommandBytes is the size of the command list over the frame, and
 	// IndexBytes the size of the per-band lists that point into it.
@@ -103,9 +149,11 @@ type Stats struct {
 	// lengths, inks and row tables.
 	ArenaBytes int
 
-	// Replay is the wall time spent replaying, which is the part of the
-	// frame spread over the crew. The rest of the frame, the caller's own
-	// work and the recording, ran on the caller alone.
+	// Replay is the wall time the caller spent on replays: replaying its
+	// share of a flush, handing a page off, and waiting at a barrier or at
+	// End for a handed-off page to finish. The rest of the frame is the
+	// caller's own work and the recording. What the helpers replayed in
+	// that time after a Handoff is in neither.
 	Replay time.Duration
 }
 
@@ -163,8 +211,10 @@ func NewRecorder(opts ...RecorderOption) *Recorder {
 		bands:   DefaultBands,
 		workers: min(runtime.GOMAXPROCS(0), defaultWorkers),
 		spin:    crew.DefaultSpin,
-		last:    -1,
+		pages:   [pageCount]*page{{last: -1}, {last: -1}},
 	}
+
+	rec.page, rec.spare = rec.pages[0], rec.pages[1]
 
 	for _, opt := range opts {
 		opt(rec)
@@ -182,9 +232,14 @@ func NewRecorder(opts ...RecorderOption) *Recorder {
 	return rec
 }
 
-// Close stops the crew. The recorder still works afterwards, replaying on
-// the caller's goroutine alone. Calling it again does nothing.
+// Close stops the crew, after waiting for a handed-off page to finish. The
+// recorder still works afterwards, replaying on the caller's goroutine
+// alone. Calling it again does nothing. Call it from the goroutine that
+// draws, between frames or within one, never from another while a frame
+// is being drawn.
 func (r *Recorder) Close() {
+	r.join()
+
 	if r.team != nil {
 		r.team.Close()
 	}
@@ -201,12 +256,26 @@ func (r *Recorder) Stats() Stats { return r.done }
 // was cut from, and every Sub and Band of either. A picture has one recorder
 // at a time, and Begin must be followed by End before the picture is drawn
 // without one or handed to anything that reads it other than through Image.
+// A frame begun earlier and left without End is finished first, on its own
+// picture, which is then free of the recorder.
 func (r *Recorder) Begin(canv *Canvas) {
+	// A frame left without End is finished here, on the picture it was
+	// drawn on, and that picture is let go. Without this its last commands
+	// would be replayed onto canv, and a page still out would be painting
+	// one picture while the bands were cut for another.
+	if r.link != nil {
+		r.flush()
+		r.link.rec = nil
+	}
+
 	r.link, r.root, r.frame = canv.link, canv.link.root, Stats{}
 	r.count = max(min(r.bands, r.root.Rect.Dy(), crew.MaxCount), 1)
 
-	for len(r.lists) < r.count {
-		r.lists = append(r.lists, nil)
+	for len(r.scratch) < r.count {
+		for _, each := range r.pages {
+			each.lists = append(each.lists, nil)
+		}
+
 		r.scratch = append(r.scratch, newBandWorker())
 	}
 
@@ -222,54 +291,126 @@ func (r *Recorder) End() {
 	r.link, r.root = nil, nil
 }
 
-// barrier is Image's: replay what is recorded so the caller sees it.
-func (r *Recorder) barrier() { r.flush() }
-
-// flush replays everything recorded so far over the bands, and returns when
-// every band is done.
-func (r *Recorder) flush() {
-	if len(r.words) == 0 {
+// Handoff gives everything recorded so far to the helpers and returns
+// without waiting for them, so the caller records the next part of the
+// frame while they paint this one. The next barrier, and End, wait for the
+// page to finish before they replay what was recorded after it, so every
+// band still paints its commands in the order they were recorded and the
+// picture is the one drawn without Handoff.
+//
+// Until that barrier or End, the helpers are painting: the caller must not
+// touch the pixels except through Image, and must leave alone whatever a
+// RowPainter it has recorded reads.
+//
+// Only one page is out at a time. A Handoff that finds the page before it
+// still being painted helps to finish it first, so until that is done it
+// costs what a barrier would. The other choice, skipping the Handoff and
+// recording on, was measured on a busy 2560x1440 3D frame: finishing first
+// was 6% faster at two workers and within 2% at three and four. A frame
+// that takes next to no time to record has nothing for the caller to do
+// meanwhile, and there a Handoff costs what a barrier in its place does. So
+// hand off where the painting is heavy and a good deal is still to be
+// recorded, not often.
+//
+// With one worker it does nothing, and nothing either while everything
+// recorded since the last replay paints inside a single band: that stays
+// where it is and goes out with what is recorded next.
+func (r *Recorder) Handoff() {
+	// A page whose work all sits in one band is not worth waking the crew
+	// for, as in flush; it stays and goes out with what is recorded next.
+	if r.team == nil || r.busy <= 1 {
 		return
 	}
 
 	start := time.Now()
-	r.frame.Flushes++
-	r.frame.CommandBytes += len(r.words) * wordBytes
-	r.frame.ArenaBytes += len(r.points)*pointBytes + len(r.ints)*wordBytes + len(r.inks)*colourBytes + len(r.flags)
 
-	for index := range r.count {
-		r.frame.IndexBytes += len(r.lists[index]) * indexBytes
-	}
+	r.join()
+	r.account()
+	r.frame.Handoffs++
 
-	// A replay whose work all sits in one band gains nothing from the crew.
-	if r.team == nil || r.busy <= 1 {
-		for band := range r.count {
-			r.replayBand(0, band)
-		}
-	} else {
-		r.team.Run(r.count, r.replay)
-	}
+	r.page, r.spare = r.spare, r.page
+	r.playing, r.aloft = r.spare, true
+	r.team.Start(r.count, r.replay)
 
-	r.reset()
-	r.evenScratch()
 	r.frame.Replay += time.Since(start)
 }
 
+// join waits for a handed-off page, helping to replay it, and makes its
+// storage ready to be recorded into again.
+func (r *Recorder) join() {
+	if !r.aloft {
+		return
+	}
+
+	r.team.Finish()
+	r.aloft = false
+	r.spare.reset()
+	r.evenScratch(r.spare)
+}
+
+// barrier is Image's: replay what is recorded so the caller sees it.
+func (r *Recorder) barrier() { r.flush() }
+
+// flush replays everything recorded so far over the bands, after any page
+// handed off before it, and returns when every band is done.
+func (r *Recorder) flush() {
+	if !r.aloft && len(r.words) == 0 {
+		return
+	}
+
+	start := time.Now()
+
+	r.join()
+
+	if len(r.words) != 0 {
+		r.account()
+		r.playing = r.page
+
+		// A replay whose work all sits in one band gains nothing from the
+		// crew.
+		if r.team == nil || r.busy <= 1 {
+			for band := range r.count {
+				r.replayBand(0, band)
+			}
+		} else {
+			r.team.Run(r.count, r.replay)
+		}
+
+		r.reset()
+		r.evenScratch(r.page)
+	}
+
+	r.frame.Replay += time.Since(start)
+}
+
+// account adds the page being recorded to the frame's counters, as one
+// replay.
+func (r *Recorder) account() {
+	r.frame.Flushes++
+	r.frame.Commands += r.commands
+	r.frame.CommandBytes += len(r.words) * wordBytes
+	r.frame.ArenaBytes += len(r.points)*pointBytes + len(r.ints)*wordBytes + len(r.inks)*colourBytes + len(r.flags)
+
+	for _, list := range r.lists {
+		r.frame.IndexBytes += len(list) * indexBytes
+	}
+}
+
 // reset empties the list and the arenas, keeping their storage.
-func (r *Recorder) reset() {
-	r.words = r.words[:0]
-	r.windows = r.windows[:0]
-	r.last = -1
-	r.busy = 0
-	r.points, r.ints, r.inks, r.flags = r.points[:0], r.ints[:0], r.inks[:0], r.flags[:0]
+func (p *page) reset() {
+	p.words = p.words[:0]
+	p.windows = p.windows[:0]
+	p.last = -1
+	p.busy, p.commands = 0, 0
+	p.points, p.ints, p.inks, p.flags = p.points[:0], p.ints[:0], p.inks[:0], p.flags[:0]
 
 	// Cleared rather than only cut, so a painter is not kept alive past the
 	// replay that ran it.
-	clear(r.painters)
-	r.painters = r.painters[:0]
+	clear(p.painters)
+	p.painters = p.painters[:0]
 
-	for index := range r.count {
-		r.lists[index] = r.lists[index][:0]
+	for index := range p.lists {
+		p.lists[index] = p.lists[index][:0]
 	}
 }
 
@@ -322,7 +463,7 @@ func (r *Recorder) open(canv *Canvas, kind op, col color.RGBA, top, bottom int) 
 
 	offset := uint32(len(r.words)) //nolint:gosec // a frame's list is far below four billion words.
 	r.words = append(r.words, header(kind, r.last, col))
-	r.frame.Commands++
+	r.commands++
 
 	for band := r.bandOf(top); band <= r.bandOf(bottom-1); band++ {
 		if len(r.lists[band]) == 0 {

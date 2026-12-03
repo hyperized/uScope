@@ -154,9 +154,11 @@ type RowPainter interface {
 //
 // With a recorder attached the call is recorded like any primitive and the
 // painter runs at the next replay, a band at a time, possibly on several
-// goroutines at once. Whatever it reads must stay as it is until then, and
-// the painter itself is kept until then. Pass a pointer: converting a value
-// type to the interface allocates.
+// goroutines at once. Whatever it reads must stay as it is until that
+// replay has finished, and the painter itself is kept until then. A barrier
+// and End return with it finished; after a Handoff it is still running, and
+// only the next barrier or End says it is done. Pass a pointer: converting
+// a value type to the interface allocates.
 func (c *Canvas) PaintRows(painter RowPainter, top, bottom int) {
 	if r := c.link.rec; r != nil {
 		r.paintRows(c, painter, top, bottom)

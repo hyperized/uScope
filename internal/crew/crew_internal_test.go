@@ -120,3 +120,82 @@ func TestCounterHasRoomForEveryLook(t *testing.T) {
 		}
 	}
 }
+
+// TestAWakeWithNothingOnOfferTakesNoLook wakes a parked helper again and
+// again while every piece is gone, and wants the piece counter left where
+// it was.
+//
+// Rouse walks the helpers one at a time, so on a large crew the pieces can
+// be gone before it reaches the last of them. A helper that had already
+// looked past the end, parked, and was then reached by that same rouse used
+// to take the wake on trust and look a second time. MaxCount leaves room for
+// one look a worker, so at MaxCount with MaxHelpers the extra look carried
+// into the count, offered pieces again, and a helper ran one after the
+// caller had dropped its work. It showed as a nil call in two of about
+// sixty race runs of this package on a loaded machine.
+func TestAWakeWithNothingOnOfferTakesNoLook(t *testing.T) {
+	t.Parallel()
+
+	crew := New(1)
+	defer crew.Close()
+
+	shared, hand := crew.team, crew.team.helpers[0]
+
+	// One piece, already taken.
+	const gone = 1<<countBits | 1
+
+	shared.state.Store(gone)
+
+	for wake := range 200 {
+		deadline := time.Now().Add(5 * time.Second)
+		for !hand.asleep.Load() && time.Now().Before(deadline) {
+			time.Sleep(50 * time.Microsecond)
+		}
+
+		if !hand.asleep.Load() {
+			t.Fatalf("the helper did not park before wake %d", wake)
+		}
+
+		shared.rouse()
+	}
+
+	if got := shared.state.Load(); got != gone {
+		t.Errorf("the helper looked %d times after wakes that offered nothing, want none", got-gone)
+	}
+}
+
+// TestFinishJoinsOncePerOffer reads the state word to hold Finish to one
+// look past the end for each Start. A Finish that forgot it had finished
+// would look again every time it was called, and so would the Finish at
+// the top of every Run and Start after it; MaxCount has room for one look
+// a worker.
+func TestFinishJoinsOncePerOffer(t *testing.T) {
+	t.Parallel()
+
+	const count = 3
+
+	crew := New(0)
+	defer crew.Close()
+
+	crew.Start(count, func(int, int) {})
+
+	if !crew.started {
+		t.Fatal("Start left nothing for Finish to finish")
+	}
+
+	crew.Finish()
+
+	// Every piece taken, and the caller's one look past them.
+	const done = count<<countBits | (count + 1)
+
+	if got := crew.team.state.Load(); got != done || crew.started {
+		t.Fatalf("after Finish the state is %#x and started %v, want %#x and false", got, crew.started, done)
+	}
+
+	crew.Finish()
+	crew.Start(0, func(int, int) {})
+
+	if got := crew.team.state.Load(); got != done {
+		t.Errorf("a Finish with nothing to finish looked for pieces: state %#x, want %#x", got, done)
+	}
+}

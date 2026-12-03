@@ -145,32 +145,45 @@ func (f *benchFrame) draw(canv *canvas.Canvas, between func()) {
 
 // BenchmarkRecordedFrame draws the synthetic frame without a recorder, and
 // recorded and replayed at one to four workers, and at four with no spin,
-// each in one replay and in six. ns/op is the frame's wall time and
-// cpu-ns/op the CPU every thread spent on it; command-B is the command list
-// and its band index, arena-B the copied arguments.
+// each in one replay, in six with a barrier between the groups, and in six
+// with a Handoff between them. ns/op is the frame's wall time and cpu-ns/op
+// the CPU every thread spent on it; command-B is the command list and its
+// band index, arena-B the copied arguments.
 func BenchmarkRecordedFrame(b *testing.B) {
 	frame := newBenchFrame()
 
-	for _, barriers := range []bool{false, true} {
-		replays := "one-replay"
-		if barriers {
-			replays = "six-replays"
-		}
+	for _, testCase := range []struct {
+		name    string
+		between func(*canvas.Canvas, *canvas.Recorder) func()
+	}{
+		{name: "one-replay", between: func(*canvas.Canvas, *canvas.Recorder) func() { return func() {} }},
+		{name: "six-replays", between: func(canv *canvas.Canvas, _ *canvas.Recorder) func() {
+			return func() { canv.Image() }
+		}},
+		{name: "five-handoffs", between: func(_ *canvas.Canvas, rec *canvas.Recorder) func() {
+			if rec == nil {
+				return func() {}
+			}
 
-		b.Run(replays, func(b *testing.B) { benchFrameAt(b, frame, barriers) })
+			return rec.Handoff
+		}},
+	} {
+		b.Run(testCase.name, func(b *testing.B) { benchFrameAt(b, frame, testCase.between) })
 	}
 }
 
-// benchFrameAt is BenchmarkRecordedFrame for one number of replays.
-func benchFrameAt(b *testing.B, frame *benchFrame, barriers bool) {
+// benchFrameAt is BenchmarkRecordedFrame for one thing done between the
+// frame's groups. between makes that thing for a canvas and its recorder,
+// which is nil for the serial draw.
+func benchFrameAt(b *testing.B, frame *benchFrame, between func(*canvas.Canvas, *canvas.Recorder) func()) {
 	b.Helper()
 
 	b.Run("serial", func(b *testing.B) {
 		canv, _ := canvas.New(benchWidth, benchHeight)
-		between := betweenGroups(canv, barriers)
-		frame.draw(canv, between)
+		pause := between(canv, nil)
+		frame.draw(canv, pause)
 
-		runBench(b, func() { frame.draw(canv, between) }, nil)
+		runBench(b, func() { frame.draw(canv, pause) }, nil)
 	})
 
 	for _, testCase := range []struct {
@@ -196,10 +209,10 @@ func benchFrameAt(b *testing.B, frame *benchFrame, barriers bool) {
 			defer rec.Close()
 
 			canv, _ := canvas.New(benchWidth, benchHeight)
-			between := betweenGroups(canv, barriers)
+			pause := between(canv, rec)
 			step := func() {
 				rec.Begin(canv)
-				frame.draw(canv, between)
+				frame.draw(canv, pause)
 				rec.End()
 			}
 
@@ -207,18 +220,6 @@ func benchFrameAt(b *testing.B, frame *benchFrame, barriers bool) {
 			runBench(b, step, rec)
 		})
 	}
-}
-
-// betweenGroups is what draw calls between its groups: a read through Image
-// when the frame is to have barriers, nothing otherwise.
-//
-//nolint:revive // flag-parameter: the benchmark's two shapes are exactly this flag.
-func betweenGroups(canv *canvas.Canvas, barriers bool) func() {
-	if barriers {
-		return func() { canv.Image() }
-	}
-
-	return func() {}
 }
 
 // runBench times step and reports CPU per frame and, with a recorder, its

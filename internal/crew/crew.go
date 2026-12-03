@@ -45,11 +45,18 @@ const pieceMask = 1<<countBits - 1
 
 // Crew is the handle on a set of helper goroutines.
 //
-// Run is called from one goroutine at a time. Close may be called from any
-// goroutine, once Run has returned. A crew nobody holds is stopped by the
-// garbage collector, so forgetting Close leaks nothing for long.
+// Run, Start and Finish are called from one goroutine, the caller's. Close
+// may be called from any goroutine once Run has returned. Between a Start
+// and its Finish it is safe too: the helpers leave when the pieces they
+// hold are done, and Finish does whatever they left. A crew nobody holds is
+// stopped by the garbage collector, so forgetting Close leaks nothing for
+// long; a crew is held for as long as a Start waits for its Finish.
 type Crew struct {
 	team *team
+
+	// started is true between a Start that offered pieces and its Finish.
+	// Only the caller's goroutine reads or writes it.
+	started bool
 }
 
 // team is what the helpers hold. It never points back at the Crew, so the
@@ -61,12 +68,12 @@ type team struct {
 	state atomic.Uint64
 
 	// busy counts helpers that may hold a piece. A helper raises it before
-	// it tries to take one, so Run waiting for zero cannot miss a helper
-	// that took a piece after Run's own last look.
+	// it tries to take one, so join waiting for zero cannot miss a helper
+	// that took a piece after join's own last look.
 	busy atomic.Int32
 
-	// work is the function Run is sharing out. It is written before state
-	// offers pieces and read only by a helper that has taken one, so the
+	// work is the function being shared out. It is written before state
+	// offers pieces and read only by a worker that has taken one, so the
 	// atomic on state orders the two.
 	work func(worker, piece int)
 
@@ -146,19 +153,17 @@ func (c *Crew) Workers() int { return len(c.team.helpers) + 1 }
 // caller starts on the pieces at once and does them all itself if no helper
 // turns up in time.
 //
-// A count above MaxCount is a programming error and panics.
+// A Start still waiting for its Finish is finished first. A count above
+// MaxCount is a programming error and panics.
 func (c *Crew) Run(count int, work func(worker, piece int)) {
-	shared := c.team
-
-	if count > MaxCount {
-		panic("crew: Run asked for more pieces than MaxCount")
-	}
+	c.Finish()
+	checkCount(count)
 
 	if count <= 0 {
 		return
 	}
 
-	if len(shared.helpers) == 0 || count == 1 || shared.closed.Load() {
+	if len(c.team.helpers) == 0 || count == 1 || c.team.closed.Load() {
 		for piece := range count {
 			work(0, piece)
 		}
@@ -166,22 +171,83 @@ func (c *Crew) Run(count int, work func(worker, piece int)) {
 		return
 	}
 
-	shared.work = work
-	shared.state.Store(uint64(count) << countBits) //nolint:gosec // count is at most MaxCount.
-	shared.rouse()
-	shared.drain(0)
+	c.team.offer(count, work)
+	c.team.join()
+}
+
+// Start offers the pieces from zero up to count to the helpers and returns
+// without waiting for them, so the caller can do something else while they
+// work. Finish is what does the pieces nobody has taken and waits for the
+// rest; until it returns, work may be running on the helpers, and nothing
+// work reads may be changed.
+//
+// Start itself never calls work. With no helpers, or after Close, every
+// piece waits for Finish and runs there on the caller. The promises Run
+// makes about worker numbers hold here too.
+//
+// A Start still waiting for its Finish is finished first, so two Starts in
+// a row cost the caller the wait the second one was meant to avoid. A count
+// above MaxCount is a programming error and panics.
+func (c *Crew) Start(count int, work func(worker, piece int)) {
+	c.Finish()
+	checkCount(count)
+
+	if count <= 0 {
+		return
+	}
+
+	c.started = true
+	c.team.offer(count, work)
+}
+
+// Finish does whatever pieces of the last Start are still untaken, on the
+// caller, and returns when every call to work has returned. Without a Start
+// to finish it does nothing.
+func (c *Crew) Finish() {
+	if !c.started {
+		return
+	}
+
+	c.started = false
+	c.team.join()
+}
+
+// checkCount refuses a count the state word has no room for.
+func checkCount(count int) {
+	if count > MaxCount {
+		panic("crew: more pieces asked for than MaxCount")
+	}
+}
+
+// offer puts count pieces of work up for the helpers and wakes them.
+func (t *team) offer(count int, work func(worker, piece int)) {
+	t.work = work
+	t.state.Store(uint64(count) << countBits) //nolint:gosec // count is at most MaxCount.
+	t.rouse()
+}
+
+// join takes pieces on the caller until none are left and then waits for
+// the helpers that hold one.
+//
+// Every worker looks past the end of the pieces at most once per offer. A
+// helper starts taking only after await has seen a piece on offer, and
+// once it has looked past the end there is none to see until the next
+// offer. The caller's one look is here. That is the headroom MaxCount
+// leaves, and why join runs once per offer and never twice.
+func (t *team) join() {
+	t.drain(0)
 
 	// A helper still inside a piece finishes it shortly; parking here would
 	// cost more than the wait. The loop yields now and then, so a helper
 	// that was preempted inside its piece gets the processor back.
-	for spins := 1; shared.busy.Load() != 0; spins++ {
+	for spins := 1; t.busy.Load() != 0; spins++ {
 		if spins%yieldEvery == 0 {
 			runtime.Gosched()
 		}
 	}
 
 	// Dropped so a parked crew holds nothing of the caller's.
-	shared.work = nil
+	t.work = nil
 }
 
 // Close stops the helpers and waits for them to return. Run still works
@@ -238,8 +304,9 @@ func (t *team) serve(hand *helper, worker int) {
 	}
 }
 
-// await returns true when there may be pieces to take and false when the
-// crew is closed. It looks for the spin and then parks.
+// await returns true when it has seen pieces on offer and false when the
+// crew is closed. It looks for the spin and then parks, and looks again
+// each time it is woken.
 //
 // The spin is a plain loop on the state word. Yielding to the scheduler on
 // every turn, the obvious way to be polite, measured as most of a frame's
@@ -258,8 +325,14 @@ func (t *team) await(hand *helper) bool {
 			return true
 		}
 
-		if spins%yieldEvery == 0 && time.Now().After(deadline) {
-			return t.park(hand)
+		// A wake is not taken as word that there is work. Rouse walks the
+		// helpers in turn, and the pieces can be gone before it reaches
+		// one that has already looked past the end and parked; if that
+		// helper drained on the strength of the wake it would look past
+		// the end a second time, and MaxCount has room for one look each.
+		// So the loop goes round and looks at the state instead.
+		if spins%yieldEvery == 0 && time.Now().After(deadline) && !t.park(hand) {
+			return false
 		}
 	}
 }

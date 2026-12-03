@@ -12,8 +12,9 @@ import (
 // moves its heaviest rows from band to band. The warm-up keeps it in the top
 // half, so the bands of the bottom half never replay it before the measured
 // frames take it there; check is called around each of those. A band that
-// grew only to what it had replayed itself would grow on them.
-func heavyRows(t *testing.T, rec *Recorder, check func(place int, frame func())) {
+// grew only to what it had replayed itself would grow on them. last is
+// called once the frame is recorded, before End.
+func heavyRows(t *testing.T, rec *Recorder, last func(), check func(place int, frame func())) {
 	t.Helper()
 
 	const (
@@ -47,6 +48,7 @@ func heavyRows(t *testing.T, rec *Recorder, check func(place int, frame func()))
 		rec.Begin(canv)
 		canv.FillPolygon(small, canv.Bounds(), Red)
 		canv.FillPolygon(rings, canv.Bounds(), Blue)
+		last()
 		rec.End()
 	}
 
@@ -74,7 +76,7 @@ func TestRecorderAllocatesNothingAsTheHeavyRowsMove(t *testing.T) {
 	rec := NewRecorder(WithWorkers(1), WithBands(32))
 	defer rec.Close()
 
-	heavyRows(t, rec, func(place int, frame func()) {
+	heavyRows(t, rec, func() {}, func(place int, frame func()) {
 		var before, after runtime.MemStats
 
 		runtime.ReadMemStats(&before)
@@ -102,7 +104,7 @@ func TestRecorderGrowsNothingAsTheHeavyRowsMove(t *testing.T) {
 	rec := NewRecorder(WithWorkers(4), WithBands(32))
 	defer rec.Close()
 
-	heavyRows(t, rec, func(place int, frame func()) {
+	heavyRows(t, rec, func() {}, func(place int, frame func()) {
 		before := rec.capacities()
 
 		frame()
@@ -113,17 +115,140 @@ func TestRecorderGrowsNothingAsTheHeavyRowsMove(t *testing.T) {
 	})
 }
 
-// capacities lists every capacity the recorder grows, in a fixed order.
+// TestHandoffEvensTheBands is TestRecorderGrowsNothingAsTheHeavyRowsMove
+// with the whole frame handed off, so End finds nothing left to replay and
+// the bands' scratch is evened only where a handed-off page is taken back.
+// Left out there, the bands the heavy rows reach late grow one at a time.
+//
+//nolint:paralleltest // sets GOMAXPROCS.
+func TestHandoffEvensTheBands(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+
+	rec := NewRecorder(WithWorkers(4), WithBands(32))
+	defer rec.Close()
+
+	heavyRows(t, rec, rec.Handoff, func(place int, frame func()) {
+		before := rec.capacities()
+
+		frame()
+
+		if rec.Stats().Handoffs != 1 || rec.Stats().Flushes != 1 {
+			t.Fatalf("Stats() = %+v, want the frame handed off whole", rec.Stats())
+		}
+
+		if after := rec.capacities(); !slices.Equal(before, after) {
+			t.Fatalf("the fill at place %d grew the recorder after the warm-up", place)
+		}
+	})
+}
+
+// TestHandoffGrowsNothing draws frames of four parts with one, two and
+// three Handoffs between them, on four workers at GOMAXPROCS 4, and wants
+// every capacity of both pages and of every band unchanged once the warm-up
+// is over. It is the zero-allocation rule for a frame with helpers, read
+// where the runtime starting a thread cannot move it.
+//
+// With an odd number of Handoffs the parts change pages from one frame to
+// the next, so both pages have to reach the largest part and stop there.
+// The warm-up is the same frames twice, an even number each time, so on
+// the measured pass every part meets a page that has held it before.
+//
+// It sits after TestRecorderAllocatesNothingAsTheHeavyRowsMove because it
+// changes GOMAXPROCS, and the runtime allocates for a while after that: run
+// first, it made that test's exact count fail about one run in two.
+//
+//nolint:paralleltest // sets GOMAXPROCS.
+func TestHandoffGrowsNothing(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+
+	const width, height = 211, 157
+
+	canv, _ := New(width, height)
+	ring := [][]image.Point{make([]image.Point, 300)}
+	parts := []func(){
+		func() {
+			canv.FillPolygon(ring, canv.Bounds(), Blue)
+			canv.BlendRect(canv.Bounds(), Red, 0.5)
+		},
+		func() { canv.FillPolygon(ring, canv.Bounds(), Green) },
+		func() { canv.StrokeCircle(width/2, height/2, 40, 3, White) },
+		func() { canv.BlendPolygon(ring[:1], canv.Bounds(), Yellow, 0.3) },
+	}
+
+	move := func(index int) {
+		for at := range ring[0] {
+			ring[0][at] = image.Pt((at*37+index)%width, (at*53+index*3)%height)
+		}
+	}
+
+	for _, handoffs := range []int{1, 2, 3} {
+		checkHandoffGrowth(t, canv, move, parts, handoffs)
+	}
+}
+
+// checkHandoffGrowth is TestHandoffGrowsNothing for one number of Handoffs
+// a frame. move sets the frame's shapes for its index, and parts draw them.
+func checkHandoffGrowth(t *testing.T, canv *Canvas, move func(int), parts []func(), handoffs int) {
+	t.Helper()
+
+	const frames = 40
+
+	rec := NewRecorder(WithWorkers(4), WithBands(32))
+	defer rec.Close()
+
+	frame := func(index int) {
+		move(index)
+		rec.Begin(canv)
+
+		for part, draw := range parts {
+			draw()
+
+			if part < handoffs {
+				rec.Handoff()
+			}
+		}
+
+		rec.End()
+	}
+
+	for index := range 2 * frames {
+		frame(index % frames)
+	}
+
+	for index := range frames {
+		before := rec.capacities()
+
+		frame(index)
+
+		if after := rec.capacities(); !slices.Equal(before, after) {
+			t.Fatalf("%d handoffs: frame %d grew the recorder after the warm-up", handoffs, index)
+		}
+	}
+
+	if got := rec.Stats().Handoffs; got != handoffs {
+		t.Errorf("%d handoffs in a frame that asked for %d", got, handoffs)
+	}
+}
+
+// capacities lists every capacity the recorder grows, in a fixed order:
+// both pages, whichever is being recorded into, then each band's scratch.
 func (r *Recorder) capacities() []int {
-	const perBand = 18
+	const (
+		perPage = 8
+		perBand = 18
+	)
 
-	caps := make([]int, 0, 9+len(r.lists)+perBand*len(r.scratch))
-	caps = append(caps,
-		cap(r.words), cap(r.windows), cap(r.points), cap(r.ints), cap(r.inks), cap(r.flags), cap(r.painters),
-		len(r.lists), len(r.scratch))
+	caps := make([]int, 0, 1+pageCount*(perPage+len(r.lists))+perBand*len(r.scratch))
+	caps = append(caps, len(r.scratch))
 
-	for _, list := range r.lists {
-		caps = append(caps, cap(list))
+	for _, each := range r.pages {
+		caps = append(caps,
+			cap(each.words), cap(each.windows), cap(each.points), cap(each.ints), cap(each.inks), cap(each.flags),
+			cap(each.painters), len(each.lists))
+
+		for _, list := range each.lists {
+			caps = append(caps, cap(list))
+		}
 	}
 
 	for _, worker := range r.scratch {

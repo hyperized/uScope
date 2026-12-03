@@ -274,9 +274,46 @@ func TestDrawWorkersOneIsSerial(t *testing.T) {
 	}
 }
 
+// TestDrawWorkersHandOffThe3DFrame holds the perspective views to handing
+// their frame to the workers in parts, and the flat ones, which record
+// little besides the traffic, to one replay at the end. The bytes are
+// TestDrawWorkersMatchSerial's to check; this is that the handoffs it means
+// to cover are there.
+func TestDrawWorkersHandOffThe3DFrame(t *testing.T) {
+	t.Parallel()
+
+	for _, testCase := range []struct {
+		view radar.View
+		want int
+	}{
+		{view: radar.View3D, want: 4},
+		{view: radar.ViewMinimal3D, want: 4},
+		{view: radar.ViewScope, want: 0},
+		{view: radar.ViewMinimal, want: 0},
+	} {
+		scene := workerScene(t, testCase.view, theme.Night, radar.WithDrawWorkers(3))
+		orbitHashes(t, scene, allocSize, 2)
+
+		// On one processor the scene's recorder has no helper, whatever
+		// WithDrawWorkers asked for, and hands nothing off.
+		want := testCase.want
+		if runtime.GOMAXPROCS(0) == 1 {
+			want = 0
+		}
+
+		if got := scene.BandStats().Handoffs; got != want {
+			t.Errorf("%s: %d handoffs in a frame, want %d", testCase.view, got, want)
+		}
+
+		scene.Close()
+	}
+}
+
 // BenchmarkDrawWorkers draws BenchmarkDraw's flat, 3D and bare 3D cases and
 // a busy 3D frame at the stream's size, at one to four workers. ns/op is a
-// frame's wall time and cpu-ns/op the CPU every thread spent on it. The
+// frame's wall time and cpu-ns/op the CPU every thread spent on it. serial-% is the
+// share of the wall time the drawing goroutine spent on its own work rather
+// than in a replay; with handoffs the helpers paint during part of it. The
 // busy frames orbit, so every frame is drawn from scratch; the panel-sized
 // cases hold the camera still, as BenchmarkDraw does.
 func BenchmarkDrawWorkers(b *testing.B) {
@@ -353,7 +390,8 @@ func benchDrawWorkers(b *testing.B, scene *radar.Scene, canv *canvas.Canvas, ste
 	b.ReportMetric(float64(processCPU()-start)/float64(b.N), "cpu-ns/op")
 	b.ReportMetric(100*float64(wall-replay)/float64(wall), "serial-%")
 	b.ReportMetric(float64(scene.BandStats().Commands), "commands")
-	b.ReportMetric(float64(max(scene.BandStats().Flushes-1, 0)), "barriers")
+	b.ReportMetric(float64(scene.BandStats().Flushes), "replays")
+	b.ReportMetric(float64(scene.BandStats().Handoffs), "handoffs")
 }
 
 // TestDrawWorkersAllocateNothingOverALongOrbit is the guard for what a
