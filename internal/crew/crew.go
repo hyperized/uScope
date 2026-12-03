@@ -26,8 +26,10 @@ const DefaultSpin = 0
 
 // MaxCount is the most pieces one Run can share out. The counter the pieces
 // are taken from shares a word with the count, sixteen bits each, and leaves
-// headroom for the helpers that look once past the end.
-const MaxCount = 1<<countBits - 1<<8
+// headroom for every worker, the caller and MaxHelpers helpers, to look once
+// past the end. One look more would carry the counter into the count, and
+// the crew would hand out the pieces a second time.
+const MaxCount = pieceMask - (MaxHelpers + 1)
 
 // MaxHelpers is the most helpers New starts. Each helper may add one to the
 // piece counter after the last piece is gone, and the counter has room for
