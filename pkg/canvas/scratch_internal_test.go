@@ -113,17 +113,83 @@ func TestRecorderGrowsNothingAsTheHeavyRowsMove(t *testing.T) {
 	})
 }
 
-// capacities lists every capacity the recorder grows, in a fixed order.
+// TestHandoffGrowsNothing draws frames cut in three by two Handoffs, on
+// four workers at GOMAXPROCS 4, and wants every capacity of both pages and
+// of every band unchanged once the warm-up is over. It is the
+// zero-allocation rule for a frame with helpers, read where the runtime
+// starting a thread cannot move it.
+//
+// It sits after TestRecorderAllocatesNothingAsTheHeavyRowsMove because it
+// changes GOMAXPROCS, and the runtime allocates for a while after that: run
+// first, it made that test's exact count fail about one run in two.
+//
+//nolint:paralleltest // sets GOMAXPROCS.
+func TestHandoffGrowsNothing(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(4))
+
+	const (
+		width, height = 211, 157
+		frames        = 40
+	)
+
+	rec := NewRecorder(WithWorkers(4), WithBands(32))
+	defer rec.Close()
+
+	canv, _ := New(width, height)
+	ring := [][]image.Point{make([]image.Point, 300)}
+
+	frame := func(index int) {
+		for at := range ring[0] {
+			ring[0][at] = image.Pt((at*37+index)%width, (at*53+index*3)%height)
+		}
+
+		rec.Begin(canv)
+		canv.FillPolygon(ring, canv.Bounds(), Blue)
+		canv.BlendRect(canv.Bounds(), Red, 0.5)
+		rec.Handoff()
+		canv.FillPolygon(ring, canv.Bounds(), Green)
+		rec.Handoff()
+		canv.StrokeCircle(width/2, height/2, 40, 3, White)
+		rec.End()
+	}
+
+	// The same frames twice over: the first pass grows everything, and the
+	// number of handoffs is even, so each part of the frame meets the same
+	// page on the second pass.
+	for index := range frames {
+		frame(index)
+	}
+
+	for index := range frames {
+		before := rec.capacities()
+
+		frame(index)
+
+		if after := rec.capacities(); !slices.Equal(before, after) {
+			t.Fatalf("frame %d grew the recorder after the warm-up", index)
+		}
+	}
+}
+
+// capacities lists every capacity the recorder grows, in a fixed order:
+// both pages, whichever is being recorded into, then each band's scratch.
 func (r *Recorder) capacities() []int {
-	const perBand = 18
+	const (
+		perPage = 8
+		perBand = 18
+	)
 
-	caps := make([]int, 0, 9+len(r.lists)+perBand*len(r.scratch))
-	caps = append(caps,
-		cap(r.words), cap(r.windows), cap(r.points), cap(r.ints), cap(r.inks), cap(r.flags), cap(r.painters),
-		len(r.lists), len(r.scratch))
+	caps := make([]int, 0, 1+pageCount*(perPage+len(r.lists))+perBand*len(r.scratch))
+	caps = append(caps, len(r.scratch))
 
-	for _, list := range r.lists {
-		caps = append(caps, cap(list))
+	for _, each := range r.pages {
+		caps = append(caps,
+			cap(each.words), cap(each.windows), cap(each.points), cap(each.ints), cap(each.inks), cap(each.flags),
+			cap(each.painters), len(each.lists))
+
+		for _, list := range each.lists {
+			caps = append(caps, cap(list))
+		}
 	}
 
 	for _, worker := range r.scratch {

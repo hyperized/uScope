@@ -43,8 +43,11 @@ const (
 )
 
 // replayer paints one recorded command on a band. body is the command's
-// words after its header.
-type replayer func(r *Recorder, worker *bandWorker, body []uint64, col color.RGBA)
+// words after its header, and from the page it was recorded in, which is
+// where its arena offsets point. A replayer takes the page rather than the
+// Recorder because the Recorder's own arenas are the page being written,
+// which is another one whenever a handed-off page is replayed.
+type replayer func(from *page, worker *bandWorker, body []uint64, col color.RGBA)
 
 // replayTable is the replayer for every op, indexed by op. It is built by a
 // function, once per Recorder, rather than held in a package variable: the
@@ -52,99 +55,100 @@ type replayer func(r *Recorder, worker *bandWorker, body []uint64, col color.RGB
 // refuses a package variable whose initialiser reaches itself that way.
 func replayTable() [opCount]replayer {
 	return [opCount]replayer{
-		opSet: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opSet: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			x, y := wordPair(body[0])
 			worker.canv.Set(x, y, col)
 		},
-		opBlend: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opBlend: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			x, y := wordPair(body[0])
 			worker.canv.Blend(x, y, col, wordFloat(body[1]))
 		},
-		opClear: func(_ *Recorder, worker *bandWorker, _ []uint64, col color.RGBA) { worker.canv.Clear(col) },
-		opFillRect: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opClear: func(_ *page, worker *bandWorker, _ []uint64, col color.RGBA) { worker.canv.Clear(col) },
+		opFillRect: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.FillRect(wordRect(body), col)
 		},
-		opBlendRect: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opBlendRect: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.BlendRect(wordRect(body), col, wordFloat(body[2]))
 		},
-		opRect: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opRect: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.Rect(intRect(body), col)
 		},
-		opStrokeRect: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opStrokeRect: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.StrokeRect(intRect(body), wordInt(body[4]), col)
 		},
-		opLine: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opLine: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.Line(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]), col)
 		},
-		opStrokeLine: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opStrokeLine: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.StrokeLine(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]),
 				wordInt(body[4]), col)
 		},
-		opLineAA: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opLineAA: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.LineAA(wordFloat(body[0]), wordFloat(body[1]), wordFloat(body[2]), wordFloat(body[3]), col)
 		},
-		opStrokeLineAA: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opStrokeLineAA: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.StrokeLineAA(wordFloat(body[0]), wordFloat(body[1]), wordFloat(body[2]), wordFloat(body[3]),
 				wordInt(body[4]), col)
 		},
-		opBlendLineAA: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opBlendLineAA: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.BlendLineAA(wordFloat(body[0]), wordFloat(body[1]), wordFloat(body[2]), wordFloat(body[3]),
 				wordInt(body[4]), col, wordFloat(body[5]))
 		},
-		opCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.Circle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), col)
 		},
-		opFillCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opFillCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.FillCircle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), col)
 		},
-		opBlendCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opBlendCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.BlendCircle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), col, wordFloat(body[3]))
 		},
-		opStrokeCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opStrokeCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.StrokeCircle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]), col)
 		},
-		opBlendStrokeCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opBlendStrokeCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.BlendStrokeCircle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]), col,
 				wordFloat(body[4]))
 		},
-		opDashedCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opDashedCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.DashedCircle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]),
 				wordInt(body[4]), col)
 		},
-		opStrokeDashedCircle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opStrokeDashedCircle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.StrokeDashedCircle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]),
 				wordInt(body[4]), wordInt(body[5]), col)
 		},
-		opFillTriangle: func(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opFillTriangle: func(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			worker.canv.FillTriangle(wordInt(body[0]), wordInt(body[1]), wordInt(body[2]), wordInt(body[3]),
 				wordInt(body[4]), wordInt(body[5]), col)
 		},
-		opFillPolygon: func(r *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
-			worker.rings, _, _ = r.ringHeads(worker.rings[:0], wordInt(body[2]), wordInt(body[3]), wordInt(body[4]))
+		opFillPolygon: func(from *page, worker *bandWorker, body []uint64, col color.RGBA) {
+			worker.rings, _, _ = from.ringHeads(worker.rings[:0], wordInt(body[2]), wordInt(body[3]), wordInt(body[4]))
 			worker.canv.FillPolygon(worker.rings, wordRect(body), col)
 		},
-		opBlendPolygon: func(r *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
-			worker.rings, _, _ = r.ringHeads(worker.rings[:0], wordInt(body[2]), wordInt(body[3]), wordInt(body[4]))
+		opBlendPolygon: func(from *page, worker *bandWorker, body []uint64, col color.RGBA) {
+			worker.rings, _, _ = from.ringHeads(worker.rings[:0], wordInt(body[2]), wordInt(body[3]), wordInt(body[4]))
 			worker.canv.BlendPolygon(worker.rings, wordRect(body), col, wordFloat(body[5]))
 		},
 		opBlendQuad:     replayQuad,
 		opBlendQuadWide: replayQuadWide,
-		opLayers: func(r *Recorder, worker *bandWorker, body []uint64, _ color.RGBA) {
-			r.replayLayers(worker, body)
+		opLayers: func(from *page, worker *bandWorker, body []uint64, _ color.RGBA) {
+			from.replayLayers(worker, body)
 		},
-		opClearRows: func(r *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+		opClearRows: func(from *page, worker *bandWorker, body []uint64, col color.RGBA) {
 			rows, skip := wordInt(body[0]), wordInt(body[2])
-			worker.canv.ClearRowsExcept(r.inks[rows:rows+wordInt(body[1])], col, r.flags[skip:skip+wordInt(body[3])])
+			inks, flags := from.inks[rows:rows+wordInt(body[1])], from.flags[skip:skip+wordInt(body[3])]
+			worker.canv.ClearRowsExcept(inks, col, flags)
 		},
-		opPaintRows: func(r *Recorder, worker *bandWorker, body []uint64, _ color.RGBA) {
-			worker.canv.PaintRows(r.painters[wordInt(body[0])], wordInt(body[1]), wordInt(body[2]))
+		opPaintRows: func(from *page, worker *bandWorker, body []uint64, _ color.RGBA) {
+			worker.canv.PaintRows(from.painters[wordInt(body[0])], wordInt(body[1]), wordInt(body[2]))
 		},
 	}
 }
 
 // replayQuad is opBlendQuad's replayer: the clip, the alpha, then the four
 // corners a word each.
-func replayQuad(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+func replayQuad(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 	var quad [quadEdges]image.Point
 	for index := range quad {
 		quad[index].X, quad[index].Y = wordPair(body[3+index])
@@ -154,7 +158,7 @@ func replayQuad(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) 
 }
 
 // replayQuadWide is replayQuad with each corner in two whole words.
-func replayQuadWide(_ *Recorder, worker *bandWorker, body []uint64, col color.RGBA) {
+func replayQuadWide(_ *page, worker *bandWorker, body []uint64, col color.RGBA) {
 	var quad [quadEdges]image.Point
 	for index := range quad {
 		quad[index] = image.Pt(wordInt(body[3+2*index]), wordInt(body[4+2*index]))
@@ -439,10 +443,10 @@ func (r *Recorder) paintRows(canv *Canvas, painter RowPainter, top, bottom int) 
 
 // ringHeads appends count ring headers over the point arena to dst and
 // returns them, with where the next points and lengths start.
-func (r *Recorder) ringHeads(dst [][]image.Point, points, lengths, count int) ([][]image.Point, int, int) {
+func (p *page) ringHeads(dst [][]image.Point, points, lengths, count int) ([][]image.Point, int, int) {
 	for index := range count {
-		size := r.ints[lengths+index]
-		dst = append(dst, r.points[points:points+size:points+size])
+		size := p.ints[lengths+index]
+		dst = append(dst, p.points[points:points+size:points+size])
 		points += size
 	}
 
@@ -450,7 +454,7 @@ func (r *Recorder) ringHeads(dst [][]image.Point, points, lengths, count int) ([
 }
 
 // replayLayers rebuilds a FillLayersZoned call from the arenas and makes it.
-func (r *Recorder) replayLayers(worker *bandWorker, body []uint64) {
+func (p *page) replayLayers(worker *bandWorker, body []uint64) {
 	points, next, count := wordInt(body[2]), wordInt(body[3]), wordInt(body[4])
 
 	// The ring headers all go in first and the layers slice them after, so
@@ -458,19 +462,19 @@ func (r *Recorder) replayLayers(worker *bandWorker, body []uint64) {
 	worker.rings, worker.refs, worker.layers = worker.rings[:0], worker.refs[:0], worker.layers[:0]
 
 	for range count {
-		rings, ink, inks := r.ints[next], r.ints[next+1], r.ints[next+2]
+		rings, ink, inks := p.ints[next], p.ints[next+1], p.ints[next+2]
 		from := len(worker.rings)
-		worker.rings, points, next = r.ringHeads(worker.rings, points, next+3, rings)
+		worker.rings, points, next = p.ringHeads(worker.rings, points, next+3, rings)
 		worker.refs = append(worker.refs, layerRef{from: from, to: len(worker.rings), ink: ink, inks: inks})
 	}
 
 	zones := len(worker.rings)
-	worker.rings, _, _ = r.ringHeads(worker.rings, points, next+1, r.ints[next])
+	worker.rings, _, _ = p.ringHeads(worker.rings, points, next+1, p.ints[next])
 
 	for _, ref := range worker.refs {
 		worker.layers = append(worker.layers, ZonedLayer{
 			Rings: worker.rings[ref.from:ref.to:ref.to],
-			Inks:  r.inks[ref.ink : ref.ink+ref.inks : ref.ink+ref.inks],
+			Inks:  p.inks[ref.ink : ref.ink+ref.inks : ref.ink+ref.inks],
 		})
 	}
 
@@ -502,15 +506,17 @@ func newBandWorker() *bandWorker {
 // replayBand runs one band's commands in record order, each on the band's
 // canvas pointed at the command's window cut to the band. It is the work the
 // crew shares out, so it runs on several goroutines at once, never twice for
-// one band at a time.
+// one band at a time. It reads the page in playing and nothing of the page
+// being recorded.
 func (r *Recorder) replayBand(_, band int) {
+	from := r.playing
 	worker := r.scratch[band]
 	rows := r.root.Rect
 	rows.Min.Y, rows.Max.Y = r.bandStart(band), r.bandStart(band+1)
 
-	for _, offset := range r.lists[band] {
-		head := r.words[offset]
-		win := r.windows[windowOf(head)]
+	for _, offset := range from.lists[band] {
+		head := from.words[offset]
+		win := from.windows[windowOf(head)]
 
 		// Never empty: a command is listed only in the bands its rows,
 		// already cut to its window, reach.
@@ -521,6 +527,6 @@ func (r *Recorder) replayBand(_, band int) {
 		worker.img.Rect = area
 		worker.canv.frame = win.frame
 
-		r.table[opOf(head)](r, worker, r.words[offset+1:], colourOf(head))
+		r.table[opOf(head)](from, worker, from.words[offset+1:], colourOf(head))
 	}
 }
