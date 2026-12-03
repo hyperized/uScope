@@ -183,8 +183,12 @@ func TestStartPanicsPastMaxCount(t *testing.T) {
 	team.Start(crew.MaxCount+1, func(int, int) {})
 }
 
-// TestStartAtMaxCount holds the largest count to every piece once, which is
-// where the counter's headroom is thinnest.
+// TestStartAtMaxCount holds the largest count on the largest crew to every
+// piece once, which is where the counter's headroom is thinnest, and then
+// goes on offering it for a second. One round rarely has a helper park
+// and then be woken with the pieces already gone, which is what once
+// carried the counter into the count; a second of rounds failed seven
+// times in eight with that fault put back.
 func TestStartAtMaxCount(t *testing.T) {
 	t.Parallel()
 
@@ -195,6 +199,30 @@ func TestStartAtMaxCount(t *testing.T) {
 	team.Start(crew.MaxCount, log.work)
 	team.Finish()
 	log.check(t)
+
+	// A count per worker, each on a cache line of its own, so the pieces go
+	// as fast as they can be taken: the quicker they are gone, the likelier
+	// a helper is woken to find none.
+	done := make([]struct {
+		pieces int64
+		_      [120]byte
+	}, team.Workers())
+	count := func(worker, _ int) { done[worker].pieces++ }
+	rounds := int64(0)
+
+	for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); rounds++ {
+		team.Start(crew.MaxCount, count)
+		team.Finish()
+	}
+
+	total := int64(0)
+	for index := range done {
+		total += done[index].pieces
+	}
+
+	if want := rounds * crew.MaxCount; total != want {
+		t.Errorf("%d pieces done in %d rounds at MaxCount, want %d", total, rounds, want)
+	}
 }
 
 // TestStartFinishesTheStartBefore holds a Start, and a Run, that come while

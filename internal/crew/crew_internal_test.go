@@ -163,3 +163,39 @@ func TestAWakeWithNothingOnOfferTakesNoLook(t *testing.T) {
 		t.Errorf("the helper looked %d times after wakes that offered nothing, want none", got-gone)
 	}
 }
+
+// TestFinishJoinsOncePerOffer reads the state word to hold Finish to one
+// look past the end for each Start. A Finish that forgot it had finished
+// would look again every time it was called, and so would the Finish at
+// the top of every Run and Start after it; MaxCount has room for one look
+// a worker.
+func TestFinishJoinsOncePerOffer(t *testing.T) {
+	t.Parallel()
+
+	const count = 3
+
+	crew := New(0)
+	defer crew.Close()
+
+	crew.Start(count, func(int, int) {})
+
+	if !crew.started {
+		t.Fatal("Start left nothing for Finish to finish")
+	}
+
+	crew.Finish()
+
+	// Every piece taken, and the caller's one look past them.
+	const done = count<<countBits | (count + 1)
+
+	if got := crew.team.state.Load(); got != done || crew.started {
+		t.Fatalf("after Finish the state is %#x and started %v, want %#x and false", got, crew.started, done)
+	}
+
+	crew.Finish()
+	crew.Start(0, func(int, int) {})
+
+	if got := crew.team.state.Load(); got != done {
+		t.Errorf("a Finish with nothing to finish looked for pieces: state %#x, want %#x", got, done)
+	}
+}
