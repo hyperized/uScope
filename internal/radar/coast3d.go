@@ -28,6 +28,7 @@ func (s *Scene) drawShore3(dst *canvas.Canvas, view scene3) {
 	haze := view.haze()
 
 	s.fillGround3(dst, view, haze)
+	s.handoff()
 	s.drawCoast3(dst, view, haze)
 }
 

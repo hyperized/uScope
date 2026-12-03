@@ -48,6 +48,12 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - No filter hides an aircraft squawking an emergency any more, in any view.
   A `<25K` ceiling put on to clear the overflights used to clear an airliner
   at cruise that had just lost its radio as well.
+- With `--draw-workers` above one, the 3D views hand each frame to the
+  other cores in parts while it is still being worked out, where they used
+  to wait for the whole frame first. The picture is the same byte for byte.
+  On an M2 Pro a busy 2560x1440 3D frame takes 4.1 ms at two workers where
+  it took 4.7, 3.0 at three where it took 4.0, and 2.5 at four where it took
+  3.6, for about 8% more CPU in all. One worker, the default, is untouched.
 - The tilted views draw faster, and the picture is the same byte for byte.
   Most of the time went into anti-aliased lines, the tube faces and the
   ground, which now fills its water and land in one pass and no longer has

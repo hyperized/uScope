@@ -309,6 +309,17 @@ func (s *Scene) draw3D(lay *layout, frame source.Frame, elapsed time.Duration) {
 	s.paintSky(window, lay.scope, covered)
 	s.drawStars(window, lay.scope, lay.unit())
 
+	// The frame is handed to the draw workers in parts, each as soon as it
+	// is recorded, so they paint one while the next is worked out here. The
+	// cuts sit where the painting is heavy and there is still a good deal
+	// to record after it: the sky here, the ground's fill inside
+	// drawShore3, the rest of the ground, and the traffic. Measured on the
+	// busy 2560x1440 frame the cut after the ground's fill is worth the
+	// most, because the fill is one command that takes the workers longer
+	// than anything else and the coastlines after it are the longest thing
+	// to record.
+	s.handoff()
+
 	if !drawable {
 		return
 	}
@@ -317,6 +328,7 @@ func (s *Scene) draw3D(lay *layout, frame source.Frame, elapsed time.Duration) {
 	clipped.dst = window
 
 	s.drawGround3(&clipped, view, frame.Receiver)
+	s.handoff()
 
 	if view.plottable {
 		s.drawExposure3(window, view)
@@ -330,6 +342,8 @@ func (s *Scene) draw3D(lay *layout, frame source.Frame, elapsed time.Duration) {
 	if view.plottable {
 		s.drawTraffic3(&clipped, view, frame)
 	}
+
+	s.handoff()
 }
 
 // window is the canvas the 3D view draws through: dst seen through the scope

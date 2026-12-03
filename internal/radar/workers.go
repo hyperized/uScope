@@ -41,6 +41,17 @@ func (s *Scene) Close() {
 	}
 }
 
+// handoff gives what the frame has recorded so far to the draw workers, who
+// paint it while the scene goes on to the next part; see
+// canvas.Recorder.Handoff. The picture does not depend on where it is
+// called or how often. With one worker nothing is recorded and it does
+// nothing.
+func (s *Scene) handoff() {
+	if s.rec != nil {
+		s.rec.Handoff()
+	}
+}
+
 // BandStats is what the last recorded frame held: commands, replays and the
 // memory they took. It is the zero Stats with one worker, where nothing is
 // recorded.
