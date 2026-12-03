@@ -238,8 +238,9 @@ func (t *team) serve(hand *helper, worker int) {
 	}
 }
 
-// await returns true when there may be pieces to take and false when the
-// crew is closed. It looks for the spin and then parks.
+// await returns true when it has seen pieces on offer and false when the
+// crew is closed. It looks for the spin and then parks, and looks again
+// each time it is woken.
 //
 // The spin is a plain loop on the state word. Yielding to the scheduler on
 // every turn, the obvious way to be polite, measured as most of a frame's
@@ -258,8 +259,14 @@ func (t *team) await(hand *helper) bool {
 			return true
 		}
 
-		if spins%yieldEvery == 0 && time.Now().After(deadline) {
-			return t.park(hand)
+		// A wake is not taken as word that there is work. Rouse walks the
+		// helpers in turn, and the pieces can be gone before it reaches
+		// one that has already looked past the end and parked; if that
+		// helper drained on the strength of the wake it would look past
+		// the end a second time, and MaxCount has room for one look each.
+		// So the loop goes round and looks at the state instead.
+		if spins%yieldEvery == 0 && time.Now().After(deadline) && !t.park(hand) {
+			return false
 		}
 	}
 }
