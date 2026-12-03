@@ -85,9 +85,10 @@ func TestHandoffAfterEveryCall(t *testing.T) {
 		})
 		checkRecorded(t, rec, calls, 7, "a handoff after every call")
 
-		if got := rec.Stats().Handoffs; got < recordCalls/4 {
-			t.Errorf("%d workers: %d handoffs in a frame of %d calls, want one for most calls that painted",
-				workers, got, recordCalls/2)
+		// A call that paints in one band only is not handed off, and with
+		// one processor the recorder has no helper to hand anything to.
+		if got := rec.Stats().Handoffs; rec.Workers() > 1 && got < recordCalls/8 {
+			t.Errorf("%d workers: %d handoffs in a frame of %d calls that paint", rec.Workers(), got, recordCalls/2)
 		}
 
 		rec.Close()
@@ -121,14 +122,27 @@ func TestHandoffThenBarrier(t *testing.T) {
 
 	rec.End()
 
-	if stats := rec.Stats(); stats.Handoffs != 1 || stats.Flushes != 1 {
+	// With no helper the one replay is the barrier's.
+	if stats := rec.Stats(); stats.Handoffs != handoffsAt(rec, 1) || stats.Flushes != 1 {
 		t.Errorf("Stats() = %+v, want one replay, the Handoff's", stats)
 	}
 }
 
+// handoffsAt is how many handoffs a frame that asks for want of them makes
+// on rec: none when the recorder has no helpers, which is what a machine
+// with one processor gives whatever WithWorkers asked for.
+func handoffsAt(rec *canvas.Recorder, want int) int {
+	if rec.Workers() == 1 {
+		return 0
+	}
+
+	return want
+}
+
 // TestHandoffCounts holds the counters to a frame whose numbers are known:
-// a Handoff with nothing recorded is not one, and End counts a replay only
-// when something was recorded after the last Handoff.
+// a Handoff with nothing recorded is not one, nor is one whose commands all
+// paint in a single band, and End counts a replay only when something was
+// recorded after the last Handoff.
 func TestHandoffCounts(t *testing.T) {
 	t.Parallel()
 
@@ -137,35 +151,45 @@ func TestHandoffCounts(t *testing.T) {
 
 	canv := noise(t, recordSize, 0)
 
+	// Two points far enough apart to fall in different bands.
+	spread := func(x int) {
+		canv.Set(x, 3, canvas.Red)
+		canv.Set(x, recordSize.Y-3, canvas.Red)
+	}
+
 	rec.Handoff() // before Begin: nothing to hand off.
 	rec.Begin(canv)
 	rec.Handoff() // nothing recorded yet.
-	canv.Set(3, 3, canvas.Red)
+	spread(3)
 	rec.Handoff()
 	rec.Handoff() // nothing since the last one.
 	canv.Set(4, 4, canvas.Red)
-	canv.Set(5, 5, canvas.Red)
+	rec.Handoff() // one band: stays.
+	spread(5)
 	rec.Handoff()
 	canv.Set(6, 6, canvas.Red)
 	rec.End()
 
+	// Without a helper the whole frame is End's one replay.
+	handoffs := handoffsAt(rec, 2)
+
 	stats := rec.Stats()
-	if stats.Commands != 4 || stats.Handoffs != 2 || stats.Flushes != 3 {
-		t.Errorf("Stats() = %+v, want 4 commands in 3 replays, 2 of them handed off", stats)
+	if stats.Commands != 6 || stats.Handoffs != handoffs || stats.Flushes != handoffs+1 {
+		t.Errorf("Stats() = %+v, want 6 commands in %d replays, %d of them handed off", stats, handoffs+1, handoffs)
 	}
 
 	// A Set is a header and a word.
-	if want := 4 * 2 * 8; stats.CommandBytes != want {
+	if want := 6 * 2 * 8; stats.CommandBytes != want {
 		t.Errorf("CommandBytes = %d, want %d", stats.CommandBytes, want)
 	}
 
 	rec.Begin(canv)
-	canv.Set(3, 3, canvas.Blue)
+	spread(3)
 	rec.Handoff()
 	rec.End()
 
-	if stats = rec.Stats(); stats.Commands != 1 || stats.Handoffs != 1 || stats.Flushes != 1 {
-		t.Errorf("Stats() = %+v, want 1 command in the one replay Handoff started", stats)
+	if stats = rec.Stats(); stats.Commands != 2 || stats.Handoffs != handoffsAt(rec, 1) || stats.Flushes != 1 {
+		t.Errorf("Stats() = %+v, want 2 commands in one replay", stats)
 	}
 }
 
@@ -241,9 +265,10 @@ func TestHandoffAllocatesNothing(t *testing.T) {
 }
 
 // TestCloseWithAPageOut closes a recorder between a Handoff and the End
-// that would have waited for it. Close has to wait for the page itself, so
-// no helper is left painting, and the frame still ends with the serial
-// picture, the rest replayed on the caller.
+// that would have waited for it. No helper may be left afterwards, and the
+// frame still ends with the serial picture, the rest replayed on the
+// caller. That Close itself waits for the page is
+// TestCloseWaitsForThePageOut's to hold.
 //
 //nolint:paralleltest // counts the process's goroutines.
 func TestCloseWithAPageOut(t *testing.T) {
@@ -278,38 +303,58 @@ func TestCloseWithAPageOut(t *testing.T) {
 	}
 }
 
-// TestBeginWaitsForAFrameLeftWithoutEnd begins a second frame on another
-// picture while the first, never ended, still has a page out. The first
-// picture has to be whole before the recorder turns to the second.
-func TestBeginWaitsForAFrameLeftWithoutEnd(t *testing.T) {
+// TestBeginFinishesAFrameLeftWithoutEnd begins a second frame on another
+// picture while the first was never ended: it has a page handed off and
+// more recorded after that. All of the first frame has to land on the first
+// picture and none of it on the second, and the first picture has to be
+// free of the recorder afterwards, so drawing on it paints at once. With
+// one worker nothing is handed off and the whole first frame is the tail.
+func TestBeginFinishesAFrameLeftWithoutEnd(t *testing.T) {
 	t.Parallel()
 
 	calls := aimCalls(8, func(*rand.Rand) shaper { return bandShapers["BlendPolygon"] })
+	tail, other := calls[:20], calls[20:60]
 
-	want := noise(t, recordSize, 8)
-	drawAimed(targetsOf(t, want), calls)
+	wantLeft := noise(t, recordSize, 8)
+	drawAimed(targetsOf(t, wantLeft), calls)
+	drawAimed(targetsOf(t, wantLeft), tail)
 
-	rec := canvas.NewRecorder(canvas.WithWorkers(4))
-	defer rec.Close()
+	wantNext := noise(t, recordSize, 9)
+	drawAimed(targetsOf(t, wantNext), other)
 
-	for range 5 {
-		left, next := noise(t, recordSize, 8), noise(t, recordSize, 8)
-		leftTargets, nextTargets := targetsOf(t, left), targetsOf(t, next)
+	for _, workers := range []int{1, 4} {
+		rec := canvas.NewRecorder(canvas.WithWorkers(workers))
 
-		rec.Begin(left)
-		drawAimed(leftTargets, calls)
-		rec.Handoff()
+		for range 5 {
+			left, next := noise(t, recordSize, 8), noise(t, recordSize, 9)
+			leftTargets, nextTargets := targetsOf(t, left), targetsOf(t, next)
 
-		rec.Begin(next)
-		drawAimed(nextTargets, calls)
-		rec.End()
+			rec.Begin(left)
+			drawAimed(leftTargets, calls)
+			rec.Handoff()
+			drawAimed(leftTargets, tail)
 
-		if !bytes.Equal(want.Image().Pix, next.Image().Pix) {
-			t.Fatal("the frame begun after an unfinished one is not the serial picture")
+			rec.Begin(next)
+			drawAimed(nextTargets, other)
+			rec.End()
+
+			if !bytes.Equal(wantNext.Image().Pix, next.Image().Pix) {
+				t.Fatalf("%d workers: the frame begun after an unfinished one is not the serial picture", workers)
+			}
+
+			if !bytes.Equal(wantLeft.Image().Pix, left.Image().Pix) {
+				t.Fatalf("%d workers: the frame left without End was not finished on its own picture", workers)
+			}
+
+			// Recorded instead of painted, this would be lost: the
+			// recorder has no frame open to replay it in.
+			left.Set(0, 0, canvas.Magenta)
+
+			if got := left.Image().RGBAAt(0, 0); got != canvas.Magenta {
+				t.Fatalf("%d workers: the picture left without End still records", workers)
+			}
 		}
 
-		if !bytes.Equal(want.Image().Pix, left.Image().Pix) {
-			t.Fatal("the frame left without End was not finished before the next began")
-		}
+		rec.Close()
 	}
 }

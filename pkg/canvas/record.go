@@ -38,11 +38,20 @@ type link struct {
 // row tables, are copied when recorded. A RowPainter is kept by reference
 // until the replay that runs it has finished.
 //
+// The commands are kept in two pages, one recorded into while the other is
+// out. A frame with an even number of Handoffs puts the same parts in the
+// same page every time, and each page grows to the largest part it holds.
+// When the number is odd, or changes from frame to frame, the parts swap
+// pages, and both grow to the largest part of the frame: at worst twice
+// what that part needs, never more.
+//
 // A Recorder is driven from one goroutine: Begin, the drawing, Handoff, End,
-// and Stats after. Close stops its crew; a recorder dropped without Close
-// has its crew stopped by the garbage collector, unless it was dropped
-// between a Handoff and the End after it, which leaves the crew holding the
-// recorder.
+// Close, and Stats after. Close belongs to that goroutine too, because it
+// waits for a page that is out and puts its storage back; called from
+// another goroutine while a frame is being drawn it races with the
+// drawing. A recorder dropped without Close has its crew stopped by the
+// garbage collector, unless it was dropped between a Handoff and the End
+// after it, which leaves the crew holding the recorder.
 type Recorder struct {
 	// The commands live in two pages so one can be replayed while the other
 	// is written. The embedded page is the one being recorded into, and only
@@ -107,15 +116,7 @@ type page struct {
 	inks     []color.RGBA
 	flags    []bool
 	painters []RowPainter
-
-	// The two pages are allocated one after the other. The padding keeps
-	// the end of one off the cache line the other starts on, since one is
-	// written on every command while the helpers read the other.
-	_ [cacheLine]byte
 }
-
-// cacheLine is the size of a cache line on the machines this runs on.
-const cacheLine = 64
 
 // pageCount is two: one page to record into while the other is replayed.
 const pageCount = 2
@@ -233,7 +234,9 @@ func NewRecorder(opts ...RecorderOption) *Recorder {
 
 // Close stops the crew, after waiting for a handed-off page to finish. The
 // recorder still works afterwards, replaying on the caller's goroutine
-// alone. Calling it again does nothing.
+// alone. Calling it again does nothing. Call it from the goroutine that
+// draws, between frames or within one, never from another while a frame
+// is being drawn.
 func (r *Recorder) Close() {
 	r.join()
 
@@ -253,10 +256,17 @@ func (r *Recorder) Stats() Stats { return r.done }
 // was cut from, and every Sub and Band of either. A picture has one recorder
 // at a time, and Begin must be followed by End before the picture is drawn
 // without one or handed to anything that reads it other than through Image.
+// A frame begun earlier and left without End is finished first, on its own
+// picture, which is then free of the recorder.
 func (r *Recorder) Begin(canv *Canvas) {
-	// A frame left without End may still have a page on the helpers, aimed
-	// at the picture that frame drew on.
-	r.join()
+	// A frame left without End is finished here, on the picture it was
+	// drawn on, and that picture is let go. Without this its last commands
+	// would be replayed onto canv, and a page still out would be painting
+	// one picture while the bands were cut for another.
+	if r.link != nil {
+		r.flush()
+		r.link.rec = nil
+	}
 
 	r.link, r.root, r.frame = canv.link, canv.link.root, Stats{}
 	r.count = max(min(r.bands, r.root.Rect.Dy(), crew.MaxCount), 1)
@@ -302,10 +312,13 @@ func (r *Recorder) End() {
 // hand off where the painting is heavy and a good deal is still to be
 // recorded, not often.
 //
-// With one worker, or with nothing recorded since the last replay, it does
-// nothing.
+// With one worker it does nothing, and nothing either while everything
+// recorded since the last replay paints inside a single band: that stays
+// where it is and goes out with what is recorded next.
 func (r *Recorder) Handoff() {
-	if r.team == nil || len(r.words) == 0 {
+	// A page whose work all sits in one band is not worth waking the crew
+	// for, as in flush; it stays and goes out with what is recorded next.
+	if r.team == nil || r.busy <= 1 {
 		return
 	}
 
