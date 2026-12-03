@@ -294,8 +294,15 @@ func TestDrawWorkersHandOffThe3DFrame(t *testing.T) {
 		scene := workerScene(t, testCase.view, theme.Night, radar.WithDrawWorkers(3))
 		orbitHashes(t, scene, allocSize, 2)
 
-		if got := scene.BandStats().Handoffs; got != testCase.want {
-			t.Errorf("%s: %d handoffs in a frame, want %d", testCase.view, got, testCase.want)
+		// On one processor the scene's recorder has no helper, whatever
+		// WithDrawWorkers asked for, and hands nothing off.
+		want := testCase.want
+		if runtime.GOMAXPROCS(0) == 1 {
+			want = 0
+		}
+
+		if got := scene.BandStats().Handoffs; got != want {
+			t.Errorf("%s: %d handoffs in a frame, want %d", testCase.view, got, want)
 		}
 
 		scene.Close()

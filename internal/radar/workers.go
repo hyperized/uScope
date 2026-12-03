@@ -35,6 +35,10 @@ func WithDrawBands(n int) Option {
 // Close stops the goroutines WithDrawWorkers started. The scene still draws
 // afterwards, on the caller alone. A scene with one worker has none, and
 // Close does nothing; calling it twice does nothing the second time.
+//
+// Call it from the goroutine that calls Draw, or once no Draw is running.
+// It waits for whatever the workers are painting and takes their storage
+// back, so run beside a Draw it races with the frame.
 func (s *Scene) Close() {
 	if s.rec != nil {
 		s.rec.Close()
