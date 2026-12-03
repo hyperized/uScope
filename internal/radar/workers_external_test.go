@@ -17,14 +17,6 @@ import (
 	"github.com/hyperized/uScope/pkg/shore"
 )
 
-// The identity test's frames: thirty at the odd size, which go once round
-// the orbit four seconds apart, and six at the stream's size, twenty
-// seconds apart, so both sizes see the camera from every side.
-const (
-	smallFrames = 30
-	largeFrames = 6
-)
-
 // workerSizes are the pictures the scene is held to: the stream's size, and
 // an odd one no band count divides evenly.
 //
@@ -103,7 +95,8 @@ func orbitHashes(tb testing.TB, scene *radar.Scene, size image.Point, frames int
 // The odd size takes thirty frames and every pairing of two, three and four
 // workers with seven, thirteen and thirty-two bands. The stream's size takes
 // six frames and three pairings, which still put every worker count and
-// every band count on it. The cases run one after another, each scene closed
+// every band count on it. A race build takes fewer at the odd size; see
+// workers_race_external_test.go. The cases run one after another, each scene closed
 // before the next is made, so only one crew is alive at a time: on a runner
 // with two cores, sixteen of them side by side under the race detector with
 // coverage on took the package past go test's ten minutes.
@@ -153,10 +146,16 @@ func checkWorkers(t *testing.T, view radar.View, pal theme.Palette, size image.P
 type pairing struct{ workers, bands int }
 
 // pairingsFor is every pairing for the odd size, and three that between
-// them hold every count for the stream's size.
+// them hold every count for the stream's size. Without everyPairing the
+// odd size gets three as well, crossed the other way, so between the two
+// sizes each worker count still meets two band counts.
 func pairingsFor(size image.Point) []pairing {
 	if size == workerSizes[0] {
 		return []pairing{{workers: 2, bands: 7}, {workers: 3, bands: 13}, {workers: 4, bands: 32}}
+	}
+
+	if !everyPairing {
+		return []pairing{{workers: 2, bands: 13}, {workers: 3, bands: 32}, {workers: 4, bands: 7}}
 	}
 
 	all := make([]pairing, 0, 9)
@@ -186,7 +185,7 @@ func TestDrawWorkersAllocateNothing(t *testing.T) {
 	for _, view := range workerViews {
 		scene := workerScene(t, view, theme.Night, radar.WithDrawWorkers(4))
 
-		canv, err := canvas.New(workerSizes[1].X, workerSizes[1].Y)
+		canv, err := canvas.New(allocSize.X, allocSize.Y)
 		if err != nil {
 			t.Fatalf("canvas.New: %v", err)
 		}
@@ -382,7 +381,7 @@ func TestDrawWorkersAllocateNothingOverALongOrbit(t *testing.T) {
 	scene := workerScene(t, radar.View3D, theme.Night, radar.WithDrawWorkers(4))
 	defer scene.Close()
 
-	canv, err := canvas.New(workerSizes[1].X, workerSizes[1].Y)
+	canv, err := canvas.New(allocSize.X, allocSize.Y)
 	if err != nil {
 		t.Fatalf("canvas.New: %v", err)
 	}
