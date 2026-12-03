@@ -100,3 +100,23 @@ func TestRunAfterCloseIsSerial(t *testing.T) {
 		}
 	})
 }
+
+// TestCounterHasRoomForEveryLook takes every piece of the largest Run and
+// then makes the one look past the end that each of the most workers a crew
+// can have makes, and wants none of those looks to find a piece. When the
+// headroom was one short, the last look carried into the count, and helpers
+// in TestRunAtMaxCount ran pieces again after Run had dropped its work.
+func TestCounterHasRoomForEveryLook(t *testing.T) {
+	t.Parallel()
+
+	var shared team
+
+	shared.state.Store(uint64(MaxCount)<<countBits | MaxCount)
+
+	for look := range MaxHelpers + 1 {
+		state := shared.state.Add(1)
+		if piece := int(state&pieceMask) - 1; piece < int(state>>countBits) {
+			t.Fatalf("look %d past the end found piece %d", look, piece)
+		}
+	}
+}
