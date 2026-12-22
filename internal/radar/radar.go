@@ -590,6 +590,60 @@ func WithPalette(pal theme.Palette) Option {
 	return func(s *Scene) { s.SetPalette(pal) }
 }
 
+// New builds the radar around its four faces, its data and its range control.
+//
+// Those three are parameters rather than options because a radar without them
+// has nothing to draw; the options are the things that have a useful default.
+// Auto range, the airfield markers and the shore all start on, the trails
+// start on trailLong and the colour mode on altitude, which is the state the
+// scope is most useful in when nobody has touched a key yet. The view starts on the scope: the
+// other three are views to switch to, not ones to explain on first sight. The
+// camera starts orbiting with its envelope drawn, because a 3D view arrived at
+// by pressing v once should be doing the thing it was added for.
+func New(faces Faces, src source.Source, scopeRange *scope.Scope, opts ...Option) *Scene {
+	scene := &Scene{
+		faces:      faces,
+		src:        src,
+		scopeRange: scopeRange,
+		icon:       sprite.Airplane(),
+		now:        time.Now,
+		trail:      trailLong,
+		autoRange:  true,
+		airports:   true,
+		shoreOn:    true,
+		colour:     ColourAltitude,
+		selIndex:   -1,
+		shown:      ViewScope,
+		elevation:  defaultElevation,
+		orbiting:   true,
+		envelope:   true,
+		stars:      true,
+		corridors:  true,
+		exaggerate: DefaultExaggerate,
+
+		drawWorkers: 1,
+		drawBands:   canvas.DefaultBands,
+	}
+
+	// The starting palette goes in through the setter rather than into the
+	// literal above, so the three fields it keeps in step are set the one way
+	// they are ever set. A literal that assigned pal on its own would leave
+	// the look and the light flag on their zero values, and a scene nobody
+	// passed WithPalette would draw glass night under a cap that had never
+	// been told which look it was naming.
+	scene.SetPalette(theme.Night)
+
+	for _, opt := range opts {
+		opt(scene)
+	}
+
+	if scene.drawWorkers > 1 {
+		scene.rec = canvas.NewRecorder(canvas.WithWorkers(scene.drawWorkers), canvas.WithBands(scene.drawBands))
+	}
+
+	return scene
+}
+
 // SetPalette replaces the colours on a scene that is already built. This is
 // what the l key uses to cycle the theme at run time: internal/app calls it
 // on every scene that implements it, not only the one on screen, so
@@ -667,60 +721,6 @@ func WithSprite(icon *sprite.Bitmap) Option {
 			s.icon = icon
 		}
 	}
-}
-
-// New builds the radar around its four faces, its data and its range control.
-//
-// Those three are parameters rather than options because a radar without them
-// has nothing to draw; the options are the things that have a useful default.
-// Auto range, the airfield markers and the shore all start on, the trails
-// start on trailLong and the colour mode on altitude, which is the state the
-// scope is most useful in when nobody has touched a key yet. The view starts on the scope: the
-// other three are views to switch to, not ones to explain on first sight. The
-// camera starts orbiting with its envelope drawn, because a 3D view arrived at
-// by pressing v once should be doing the thing it was added for.
-func New(faces Faces, src source.Source, scopeRange *scope.Scope, opts ...Option) *Scene {
-	scene := &Scene{
-		faces:      faces,
-		src:        src,
-		scopeRange: scopeRange,
-		icon:       sprite.Airplane(),
-		now:        time.Now,
-		trail:      trailLong,
-		autoRange:  true,
-		airports:   true,
-		shoreOn:    true,
-		colour:     ColourAltitude,
-		selIndex:   -1,
-		shown:      ViewScope,
-		elevation:  defaultElevation,
-		orbiting:   true,
-		envelope:   true,
-		stars:      true,
-		corridors:  true,
-		exaggerate: DefaultExaggerate,
-
-		drawWorkers: 1,
-		drawBands:   canvas.DefaultBands,
-	}
-
-	// The starting palette goes in through the setter rather than into the
-	// literal above, so the three fields it keeps in step are set the one way
-	// they are ever set. A literal that assigned pal on its own would leave
-	// the look and the light flag on their zero values, and a scene nobody
-	// passed WithPalette would draw glass night under a cap that had never
-	// been told which look it was naming.
-	scene.SetPalette(theme.Night)
-
-	for _, opt := range opts {
-		opt(scene)
-	}
-
-	if scene.drawWorkers > 1 {
-		scene.rec = canvas.NewRecorder(canvas.WithWorkers(scene.drawWorkers), canvas.WithBands(scene.drawBands))
-	}
-
-	return scene
 }
 
 // layout is the frame carved into blocks, worked out once per Draw.
