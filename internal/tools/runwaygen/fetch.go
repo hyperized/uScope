@@ -79,7 +79,7 @@ func (f *fetcher) open(ctx context.Context, base, file string) (io.ReadCloser, e
 		return nil, fmt.Errorf("%w: %w", ErrBase, err)
 	}
 
-	parsed = parsed.JoinPath(file)
+	parsed = parsed.JoinPath(file) //nolint:gosec // file is a constant; allow checks the host.
 
 	if err := f.allow(parsed); err != nil {
 		return nil, err
