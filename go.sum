@@ -2,8 +2,8 @@ github.com/hyperized/demod1090 v0.1.0 h1:7rF7BXYaopHxU7jOUsdPDejd6i0h/fA8LSYZFnh
 github.com/hyperized/demod1090 v0.1.0/go.mod h1:Nhlvb2oYT4SqgGS7jEAz/IPzKWwOmIXrfjoPnax6DyE=
 github.com/hyperized/modes v0.2.0 h1:zH8r9IJljN0aTDrJja+oCZySYS/EhlwIU4AmL3BetRA=
 github.com/hyperized/modes v0.2.0/go.mod h1:91Mi9u5mxZE4QmQTzN6ln29iiUmK9LgrpOGD0XjFKJQ=
-github.com/hyperized/rtl2832u v0.2.0 h1:xOxzMex2XrBwtbCZb71HbWIQurG86pab+w75/4aOs7U=
-github.com/hyperized/rtl2832u v0.2.0/go.mod h1:E6CsfYxZE3qX6WYbk7WTiykTbr8JpKNpsUCzg1g45UM=
+github.com/hyperized/rtl2832u v0.3.0 h1:9XUyensEGLT8p1AeTtDyLalcRLvJ6lMXc9P1BS1079w=
+github.com/hyperized/rtl2832u v0.3.0/go.mod h1:rXntIwreyPtXwaQje1MxQX2wvlar68ZVMAbhZJhksKY=
 github.com/hyperized/uAirwaves v0.3.0 h1:1CcJmP960zEXmaqiQscXS1PkqgfwnU6D3MXT2Me3SiQ=
 github.com/hyperized/uAirwaves v0.3.0/go.mod h1:LMmfbcT0TV3cGVFurPwUIeArBAn53AQzqn6HoWJXdYE=
 github.com/stratoberry/go-gpsd v1.3.0 h1:JxJOEC4SgD0QY65AE7B1CtJtweP73nqJghZeLNU9J+c=
